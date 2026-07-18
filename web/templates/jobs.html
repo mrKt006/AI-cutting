@@ -61,7 +61,12 @@
               <span aria-hidden="true">›</span>
             </span>
             </a>
-            <form method="post" action="/jobs/{{ job.id }}/{{ 'restore' if show_archived else 'archive' }}"><button class="ghost-button small" type="submit">{{ '恢复' if show_archived else '归档' }}</button></form>
+            <div class="task-history-actions">
+              <form method="post" action="/jobs/{{ job.id }}/{{ 'restore' if show_archived else 'archive' }}"><button class="ghost-button small" type="submit">{{ '恢复' if show_archived else '归档' }}</button></form>
+              {% if job.status not in ["queued", "running", "pausing", "cancelling"] %}
+              <form method="post" action="/jobs/{{ job.id }}/delete?archived={{ '1' if show_archived else '0' }}" onsubmit="return window.confirm('永久删除这条任务及全部生成文件？此操作无法撤销。')"><button class="danger-button small" type="submit">删除</button></form>
+              {% endif %}
+            </div>
           </div>
           {% endfor %}
         </div>

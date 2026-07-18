@@ -319,6 +319,12 @@ def restore_job(job_id: str) -> RedirectResponse:
     return RedirectResponse("/jobs?archived=1", status_code=303)
 
 
+@app.post("/jobs/{job_id}/delete")
+def delete_job(job_id: str, archived: str = "") -> RedirectResponse:
+    _delete_job_directory(job_id)
+    return RedirectResponse("/jobs?archived=1" if archived == "1" else "/jobs", status_code=303)
+
+
 @app.get("/evaluation", response_class=HTMLResponse)
 def evaluation_page(request: Request) -> HTMLResponse:
     report = build_report(JOBS_DIR)
@@ -384,10 +390,16 @@ async def api_ai_lab_run(request: Request) -> dict[str, Any]:
     job_id = str(payload.get("job_id") or "").strip()
     item_id = str(payload.get("item_id") or "001").strip()
     prompt = str(payload.get("prompt") or "").strip()
+    client_prompt_version = str(payload.get("prompt_version") or "").strip()
     if not prompt:
         raise HTTPException(status_code=400, detail="提示词不能为空")
     if len(prompt) > 40000:
         raise HTTPException(status_code=400, detail="提示词不能超过 40000 个字符")
+    if client_prompt_version != PROMPT_VERSION:
+        raise HTTPException(
+            status_code=409,
+            detail="AI 实验室页面版本已更新，请刷新页面后重新运行；旧提示词没有发送给 DeepSeek",
+        )
     source = _load_ai_lab_source(job_id, item_id)
     settings = _load_settings()
     if not (settings.get("llm_base_url") and settings.get("llm_model") and settings.get("llm_api_key")):
@@ -405,7 +417,7 @@ async def api_ai_lab_run(request: Request) -> dict[str, Any]:
         width=source["width"],
         height=source["height"],
         prompt_override=prompt,
-        max_attempts=3,
+        max_attempts=2,
         include_debug=True,
     )
     token_rows = source["tokens"]
@@ -1941,10 +1953,36 @@ def _safe_zip_folder(value: str) -> str:
 
 
 def _job_path(job_id: str) -> Path:
-    path = (JOBS_DIR / job_id).resolve()
-    if not str(path).startswith(str(JOBS_DIR.resolve())):
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,95}", str(job_id or "")):
         raise HTTPException(status_code=404, detail="Job not found")
+    root = JOBS_DIR.resolve()
+    path = (root / job_id).resolve()
+    try:
+        path.relative_to(root)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail="Job not found") from exc
     return path
+
+
+def _delete_job_directory(job_id: str) -> None:
+    job_dir = _job_path(job_id)
+    lock_key = str(job_dir.resolve())
+    lock = _job_state_lock(job_dir)
+    with lock:
+        if not (job_dir / "job.json").is_file():
+            raise HTTPException(status_code=404, detail="任务记录不存在或已经删除")
+        job = _load_job(job_dir)
+        status = str(job.get("status") or "")
+        if job_id in ACTIVE_JOB_IDS or status in {"queued", "running", "pausing", "cancelling"}:
+            raise HTTPException(status_code=409, detail="任务仍在处理中，请先取消并等待任务停止后再删除")
+        try:
+            shutil.rmtree(job_dir)
+        except OSError as exc:
+            raise HTTPException(status_code=409, detail=f"任务文件正在被占用，暂时无法删除：{exc}") from exc
+    JOB_SECRETS.pop(job_id, None)
+    EDITOR_ASSET_LOCKS.pop(job_id, None)
+    with JOB_STATE_LOCKS_GUARD:
+        JOB_STATE_LOCKS.pop(lock_key, None)
 
 
 def _read_job(job_id: str) -> dict[str, Any]:
@@ -2076,18 +2114,27 @@ def _append_log(job_dir: Path, message: str) -> None:
 def _load_or_create_edit_project(job_dir: Path, job: dict[str, Any], item_id: str = "001") -> dict[str, Any]:
     item = _find_job_item(job, item_id)
     project_path = _edit_project_path(job_dir, item["id"])
+    current_project = _blank_edit_project(job_dir, job, item)
     if project_path.exists():
         try:
-            saved_project = _sanitize_edit_project(read_json_file(project_path), _blank_edit_project(job_dir, job, item))
+            saved_project = _sanitize_edit_project(read_json_file(project_path), current_project)
             source_segments_ready = bool(_load_editor_segments(job_dir, item))
             stale_placeholder = source_segments_ready and _is_unedited_placeholder_project(saved_project, item, job)
-            if saved_project.get("sentences") and not stale_placeholder:
+            stale_analysis = (
+                _editor_analysis_fingerprint(saved_project.get("analysis", {}))
+                != _editor_analysis_fingerprint(current_project.get("analysis", {}))
+            )
+            preserve_stale_project = stale_analysis and _project_has_user_sentence_edits(saved_project)
+            if saved_project.get("sentences") and not stale_placeholder and (not stale_analysis or preserve_stale_project):
                 _annotate_sentence_break_sources(saved_project["sentences"], saved_project.get("analysis", {}))
                 return saved_project
+            if stale_analysis and not preserve_stale_project:
+                for key in ("title", "cover", "title_clips", "settings"):
+                    current_project[key] = saved_project.get(key, current_project.get(key))
         except RuntimeError:
             pass
 
-    project = _blank_edit_project(job_dir, job, item)
+    project = current_project
     segments = _load_editor_segments(job_dir, item)
     if not segments:
         segments = _load_srt_segments(Path(item.get("output_dir", "")) / "subtitle.srt")
@@ -2137,6 +2184,44 @@ def _load_or_create_edit_project(job_dir: Path, job: dict[str, Any], item_id: st
         sentence["review_flags"] = ["repeat_candidate"] if any(str(token.get("id")) in repeat_ids for token in sentence.get("tokens", [])) else []
     _write_edit_project(job_dir, project)
     return project
+
+
+def _editor_analysis_fingerprint(analysis: Any) -> str:
+    if not isinstance(analysis, dict):
+        return ""
+    payload = {
+        "status": analysis.get("status"),
+        "pipeline_version": analysis.get("pipeline_version"),
+        "prompt_version": analysis.get("prompt_version"),
+        "captions": [
+            {
+                "token_ids": row.get("token_ids", []),
+                "display_text": row.get("display_text", row.get("text", "")),
+            }
+            for row in analysis.get("captions", [])
+            if isinstance(row, dict)
+        ],
+        "corrections": analysis.get("corrections", []),
+        "applied_delete_ranges": analysis.get("applied_delete_ranges", []),
+    }
+    encoded = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def _project_has_user_sentence_edits(project: dict[str, Any]) -> bool:
+    sentences = project.get("sentences", []) if isinstance(project.get("sentences"), list) else []
+    return any(
+        bool(
+            sentence.get("edited")
+            or sentence.get("timing_pending")
+            or sentence.get("remove_video")
+            or sentence.get("gap")
+            or sentence.get("enabled", True) is False
+            or sentence.get("style_override")
+        )
+        for sentence in sentences
+        if isinstance(sentence, dict)
+    )
 
 
 def _is_unedited_placeholder_project(project: dict[str, Any], item: dict[str, Any], job: dict[str, Any]) -> bool:
@@ -2379,7 +2464,8 @@ def _reflow_project_sentences(
     layout_chunks: list[dict[str, Any]] = []
     analysis = project.get("analysis", {}) if isinstance(project.get("analysis"), dict) else {}
     holistic_enabled = bool(
-        analysis.get("pipeline_version") == "holistic-transcript-v1"
+        str(analysis.get("pipeline_version") or "").startswith("holistic-")
+        and analysis.get("captions")
         and not any(
             sentence.get("edited") or sentence.get("timing_pending") or sentence.get("remove_video") or sentence.get("gap")
             for sentence in project.get("sentences", [])
@@ -2468,8 +2554,12 @@ def _annotate_sentence_break_sources(sentences: list[dict[str, Any]], analysis: 
     }
     ai_final_ends = {
         str(sentence.get("token_ids", [])[-1])
+        for sentence in analysis.get("captions", [])
+        if isinstance(sentence, dict) and sentence.get("token_ids")
+    } | {
+        str(sentence.get("token_ids", [])[-1])
         for chunk in analysis.get("layout_decision", {}).get("chunks", [])
-        if chunk.get("status") == "ai"
+        if chunk.get("status") in {"ai", "validated_local"}
         for sentence in chunk.get("sentences", [])
         if sentence.get("token_ids")
     }
@@ -3631,6 +3721,7 @@ def _find_preview_video(output_dir: Path) -> Path | None:
 
 def _load_editor_segments(job_dir: Path, item: dict[str, Any]) -> list[dict[str, Any]]:
     candidates = [
+        job_dir / "work" / item["id"] / "checkpoints" / "subtitle_layout.json",
         job_dir / "work" / item["id"] / "volcengine_segments.json",
         Path(item.get("output_dir") or "") / "volcengine_segments.json",
     ]
@@ -3641,7 +3732,13 @@ def _load_editor_segments(job_dir: Path, item: dict[str, Any]) -> list[dict[str,
             data = read_json_file(path)
         except RuntimeError:
             continue
-        rows = data if isinstance(data, list) else data.get("utterances", []) if isinstance(data, dict) else []
+        rows = (
+            data
+            if isinstance(data, list)
+            else data.get("segments", data.get("utterances", []))
+            if isinstance(data, dict)
+            else []
+        )
         segments = []
         for row in rows:
             if not isinstance(row, dict):

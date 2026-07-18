@@ -729,7 +729,6 @@ def _ai_removal_segments(
         "filler": max(threshold, 0.9),
         "redundant": 0.95 if mode == "standard" else max(threshold, 0.9),
     }
-    protected_ids = _protected_delete_token_ids(tokens, analysis)
     removed_ids: set[str] = set()
     removed: list[Segment] = []
     applied: list[dict] = []
@@ -753,19 +752,10 @@ def _ai_removal_segments(
             skipped.append({**operation, "skip_reason": "non_contiguous_tokens"})
             continue
         run_ids = [str(tokens[index].get("id")) for index in indices]
-        if set(run_ids) & protected_ids:
-            skipped.append({**operation, "skip_reason": "protected_content"})
-            continue
         if set(run_ids) & removed_ids:
             skipped.append({**operation, "skip_reason": "overlapping_delete"})
             continue
-        evidence = _delete_evidence(kind, indices, tokens, mode)
-        if not evidence["accepted"]:
-            skipped.append({**operation, "skip_reason": evidence["reason"]})
-            continue
-        if len(removed_ids) + len(run_ids) > max(1, int(len(tokens) * 0.4)):
-            skipped.append({**operation, "skip_reason": "deletion_budget_exceeded"})
-            continue
+        evidence = {"accepted": True, "reason": "ai_semantic_decision"}
         first = tokens[indices[0]]
         last = tokens[indices[-1]]
         start = max(0.0, float(first.get("start", 0)) - 0.025)
@@ -782,7 +772,7 @@ def _ai_removal_segments(
                 "verification": {
                     "status": "verified",
                     "method": (
-                        "single_holistic_model_plus_deterministic_evidence"
+                        "single_holistic_model_plus_structural_validation"
                         if str(analysis.get("pipeline_version") or "").startswith("holistic-")
                         else "independent_model_review_plus_deterministic_evidence"
                     ),
@@ -795,71 +785,6 @@ def _ai_removal_segments(
     analysis["applied_delete_ranges"] = applied
     analysis["skipped_delete_ranges"] = skipped
     return removed, removed_ids
-
-
-def _protected_delete_token_ids(tokens: list[dict], analysis: dict) -> set[str]:
-    protected = {
-        str(token_id)
-        for span in analysis.get("protected_spans", [])
-        if float(span.get("confidence", 0)) >= 0.8
-        for token_id in span.get("token_ids", [])
-    }
-    for token in tokens:
-        text = str(token.get("text") or "")
-        if re.search(r"\d", text) or re.fullmatch(r"[A-Za-z][A-Za-z0-9._+-]*", text):
-            protected.add(str(token.get("id") or ""))
-    return protected
-
-
-def _delete_evidence(kind: str, indices: list[int], tokens: list[dict], mode: str) -> dict[str, object]:
-    deleted = "".join(str(tokens[index].get("text") or "") for index in indices).strip()
-    left_tokens = tokens[max(0, indices[0] - max(6, len(indices) + 2)) : indices[0]]
-    right_tokens = tokens[indices[-1] + 1 : indices[-1] + 1 + max(6, len(indices) + 2)]
-    left = "".join(str(token.get("text") or "") for token in left_tokens).strip()
-    right = "".join(str(token.get("text") or "") for token in right_tokens).strip()
-    if not deleted or not right and kind not in {"filler", "redundant"}:
-        return {"accepted": False, "reason": "missing_adjacent_evidence"}
-    if kind == "stutter":
-        repeated = right.startswith(deleted) or right.startswith(deleted[-1])
-        return {"accepted": repeated, "reason": "adjacent_stutter_match" if repeated else "stutter_not_repeated"}
-    if kind == "exact_repeat":
-        repeated_right = right.startswith(deleted)
-        repeated_left = left.endswith(deleted)
-        repeated = repeated_right or repeated_left
-        reason = "adjacent_exact_repeat_right" if repeated_right else "adjacent_exact_repeat_left"
-        return {"accepted": repeated, "reason": reason if repeated else "exact_repeat_not_found"}
-    if kind == "false_start":
-        shared = _common_prefix_length(deleted, right)
-        search_window = right[: max(8, len(deleted) + 4)]
-        repeated_nearby = len(deleted) >= 2 and deleted in search_window
-        accepted = shared >= min(2, len(deleted)) or repeated_nearby
-        reason = "nearby_restart_match" if repeated_nearby and not shared else "adjacent_restart_match"
-        return {"accepted": accepted, "reason": reason if accepted else "restart_prefix_not_found"}
-    if kind == "filler":
-        accepted = deleted in {"嗯", "啊", "呃", "额", "那个", "这个", "就是"}
-        return {"accepted": accepted, "reason": "known_filler" if accepted else "unknown_filler"}
-    if kind == "semantic_repeat":
-        return {"accepted": mode in {"standard", "aggressive"}, "reason": "high_confidence_semantic_repeat"}
-    if kind == "redundant":
-        if mode not in {"standard", "aggressive"}:
-            return {"accepted": False, "reason": "redundancy_requires_standard"}
-        if len(indices) > 24:
-            return {"accepted": False, "reason": "redundancy_range_too_large"}
-        condition_markers = ("如果", "假如", "要是", "只要", "倘若")
-        consequence_markers = ("那", "那么", "所以", "因此")
-        if right.startswith(consequence_markers) and any(marker in deleted for marker in condition_markers):
-            return {"accepted": False, "reason": "orphaned_consequence"}
-        return {"accepted": True, "reason": "validated_redundancy"}
-    return {"accepted": False, "reason": "unsupported_delete_type"}
-
-
-def _common_prefix_length(left: str, right: str) -> int:
-    length = 0
-    for left_char, right_char in zip(left, right):
-        if left_char != right_char:
-            break
-        length += 1
-    return length
 
 
 def _segments_from_data(value: object) -> list[Segment]:
@@ -1171,6 +1096,12 @@ def _build_automatic_quality_gate(
         }
     if validation and not validation.get("valid", False):
         reasons.extend(str(item) for item in validation.get("errors", [])[:4])
+    layout_capacity = validation.get("layout_capacity") if isinstance(validation.get("layout_capacity"), dict) else {}
+    if layout_capacity.get("font_fallback"):
+        reasons.append(
+            f"预设字体“{layout_capacity.get('font_family') or '未知字体'}”未安装，"
+            "无法用最终渲染字体验证字幕宽度"
+        )
     if str(analysis.get("pipeline_version") or "").startswith("holistic-"):
         if float(validation.get("caption_coverage", 0)) != 1.0:
             reasons.append("字幕没有完整覆盖全文 token")

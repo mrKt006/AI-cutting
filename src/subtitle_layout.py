@@ -3,6 +3,7 @@ from __future__ import annotations
 import math
 import re
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, Iterable
 
@@ -16,6 +17,9 @@ class LayoutContext:
     hard_width: float
     font_size: int
     font: Any
+    font_path: str
+    font_fallback: bool
+    font_width_scale: float
     letter_spacing: float
     outline: float
     effect_extent: float
@@ -23,9 +27,16 @@ class LayoutContext:
 
 
 def build_layout_context(style: dict[str, Any], width: int, height: int) -> LayoutContext:
-    scale = max(0.2, float(style.get("scale", 100)) / 100)
-    font_size = max(10, round(float(style.get("font_size", 64)) * height / 1920 * scale))
-    font = _find_font(font_size, str(style.get("font_family", "")), bool(style.get("bold", True)))
+    uniform_scale = bool(style.get("uniform_scale", True))
+    scale_x = max(0.2, float(style.get("scale", 100) if uniform_scale else style.get("scale_x", 100)) / 100)
+    scale_y = max(0.2, float(style.get("scale", 100) if uniform_scale else style.get("scale_y", 100)) / 100)
+    font_size = max(10, round(float(style.get("font_size", 64)) * height / 1920 * scale_y))
+    font, font_path, font_fallback = _find_font(
+        font_size,
+        str(style.get("font_family", "")),
+        bool(style.get("bold", True)),
+        bool(style.get("italic", False)),
+    )
     margin = max(0.0, float(style.get("margin_x", 80)) * width / 1080)
     center = width / 2 + float(style.get("position_x", 0)) * width / 1080
     available = max(80.0, 2 * min(max(0.0, center - margin), max(0.0, width - margin - center)))
@@ -42,7 +53,10 @@ def build_layout_context(style: dict[str, Any], width: int, height: int) -> Layo
         hard_width=available * 0.95,
         font_size=font_size,
         font=font,
-        letter_spacing=letter_spacing,
+        font_path=font_path,
+        font_fallback=font_fallback,
+        font_width_scale=scale_x / scale_y,
+        letter_spacing=letter_spacing * scale_x,
         outline=outline,
         effect_extent=max(shadow, glow),
         background_padding=padding,
@@ -54,10 +68,10 @@ def measure_text(text: str, context: LayoutContext) -> float:
     if not text:
         return 0.0
     try:
-        width = float(context.font.getlength(text))
+        width = float(context.font.getlength(text)) * context.font_width_scale
     except AttributeError:
         box = context.font.getbbox(text)
-        width = float(box[2] - box[0])
+        width = float(box[2] - box[0]) * context.font_width_scale
     spacing = max(0, len(text) - 1) * context.letter_spacing
     return width + spacing + context.outline * 2 + context.effect_extent + context.background_padding * 2
 
@@ -73,17 +87,39 @@ def build_layout_capacity(style: dict[str, Any], width: int, height: int) -> dic
     )
     usable_comfort = max(glyph_width, context.comfort_width - fixed_effects)
     usable_hard = max(glyph_width, context.hard_width - fixed_effects)
+    physical_recommended_units = max(1, int(usable_comfort // glyph_width))
+    physical_absolute_units = max(1, int(usable_hard // glyph_width))
+    # Physical fit is not the same as comfortable reading. A wide landscape
+    # frame can hold 30+ Chinese glyphs, but a short-video subtitle should not
+    # become an entire paragraph merely because the pixels allow it.
+    recommended_units = min(physical_recommended_units, 14)
+    absolute_units = min(physical_absolute_units, 16)
+    effective_comfort_width = (
+        context.comfort_width
+        if physical_recommended_units <= 14
+        else min(context.comfort_width, fixed_effects + glyph_width * recommended_units)
+    )
+    effective_hard_width = (
+        context.hard_width
+        if physical_absolute_units <= 16
+        else min(context.hard_width, fixed_effects + glyph_width * absolute_units)
+    )
     return {
-        "recommended_max_units": max(1, int(usable_comfort // glyph_width)),
-        "absolute_max_units": max(1, int(usable_hard // glyph_width)),
-        "hard_width_px": round(context.hard_width, 1),
-        "comfortable_width_px": round(context.comfort_width, 1),
+        "recommended_max_units": recommended_units,
+        "absolute_max_units": absolute_units,
+        "physical_recommended_max_units": physical_recommended_units,
+        "physical_absolute_max_units": physical_absolute_units,
+        "hard_width_px": round(effective_hard_width, 1),
+        "comfortable_width_px": round(effective_comfort_width, 1),
+        "physical_hard_width_px": round(context.hard_width, 1),
         "reference_unit_px": round(glyph_width, 2),
         "width": int(width),
         "height": int(height),
         "font_family": str(style.get("font_family") or "Microsoft YaHei"),
+        "resolved_font_path": context.font_path,
+        "font_fallback": context.font_fallback,
         "font_size": int(context.font_size),
-        "unit_rule": "中文=1，英文/数字按实际字体通常小于1；absolute_max_units为保险上限，最终仍以hard_width_px实测为准",
+        "unit_rule": "中文=1，英文/数字按实际字体计量；推荐最多14单位、绝对最多16单位，同时不得超过真实像素安全区",
     }
 
 
@@ -402,19 +438,89 @@ def _token(token_id: str, text: str, start: float, end: float, source: str) -> d
     }
 
 
-def _find_font(size: int, family: str, bold: bool):
+def _font_name_key(value: str) -> str:
+    aliases = {
+        "微软雅黑": "microsoftyahei",
+        "雅黑": "microsoftyahei",
+        "黑体": "simhei",
+        "宋体": "simsun",
+        "苹方": "pingfang",
+    }
+    raw = str(value or "").strip().casefold()
+    raw = aliases.get(raw, raw)
+    return re.sub(r"[^0-9a-z\u4e00-\u9fff]+", "", raw)
+
+
+@lru_cache(maxsize=1)
+def _windows_font_records() -> tuple[tuple[str, str], ...]:
+    try:
+        import winreg
+    except ImportError:
+        return ()
+    records: list[tuple[str, str]] = []
+    key_path = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Fonts"
+    for root in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
+        try:
+            with winreg.OpenKey(root, key_path) as key:
+                index = 0
+                while True:
+                    try:
+                        name, value, _ = winreg.EnumValue(key, index)
+                    except OSError:
+                        break
+                    index += 1
+                    candidate = Path(str(value))
+                    if not candidate.is_absolute():
+                        candidate = Path(r"C:\Windows\Fonts") / candidate
+                    if candidate.is_file() and candidate.suffix.casefold() in {".ttf", ".ttc", ".otf"}:
+                        records.append((str(name), str(candidate)))
+        except OSError:
+            continue
+    return tuple(records)
+
+
+@lru_cache(maxsize=128)
+def _resolve_font_path(family: str, bold: bool, italic: bool) -> tuple[str, bool]:
+    target = _font_name_key(family or "Microsoft YaHei")
+    ranked: list[tuple[int, str]] = []
+    for display_name, path in _windows_font_records():
+        display_key = _font_name_key(re.sub(r"\([^)]*\)", "", display_name))
+        filename_key = _font_name_key(Path(path).stem)
+        if target == display_key:
+            score = 120
+        elif target and target in display_key:
+            score = 100
+        elif target and target in filename_key:
+            score = 80
+        else:
+            continue
+        style_text = f"{display_name} {Path(path).stem}".casefold()
+        has_bold = any(marker in style_text for marker in ("bold", "semibold", "demibold", "bd"))
+        has_italic = any(marker in style_text for marker in ("italic", "oblique", "it"))
+        score += 12 if has_bold == bold else -4
+        score += 8 if has_italic == italic else -3
+        ranked.append((score, path))
+    if ranked:
+        return max(ranked, key=lambda item: item[0])[1], False
+
+    known = {
+        "microsoftyahei": r"C:\Windows\Fonts\msyhbd.ttc" if bold else r"C:\Windows\Fonts\msyh.ttc",
+        "simhei": r"C:\Windows\Fonts\simhei.ttf",
+        "simsun": r"C:\Windows\Fonts\simsun.ttc",
+        "arial": r"C:\Windows\Fonts\arialbd.ttf" if bold else r"C:\Windows\Fonts\arial.ttf",
+    }
+    known_path = Path(known.get(target, ""))
+    if known_path.is_file():
+        return str(known_path), False
+    fallback = Path(r"C:\Windows\Fonts\msyhbd.ttc" if bold else r"C:\Windows\Fonts\msyh.ttc")
+    return (str(fallback), True) if fallback.is_file() else ("", True)
+
+
+def _find_font(size: int, family: str, bold: bool, italic: bool = False):
     from PIL import ImageFont
 
-    family_lower = family.lower()
-    candidates = [
-        Path(r"C:\Windows\Fonts\msyhbd.ttc" if bold else r"C:\Windows\Fonts\msyh.ttc"),
-        Path(r"C:\Windows\Fonts\simhei.ttf") if "hei" in family_lower else Path(r"C:\Windows\Fonts\msyh.ttc"),
-        Path(r"C:\Windows\Fonts\simsun.ttc") if "song" in family_lower else Path(r"C:\Windows\Fonts\msyh.ttc"),
-        Path(r"C:\Windows\Fonts\arialbd.ttf" if bold else r"C:\Windows\Fonts\arial.ttf"),
-        Path("/System/Library/Fonts/PingFang.ttc"),
-        Path("/Library/Fonts/Arial.ttf"),
-    ]
-    for candidate in candidates:
-        if candidate.exists():
-            return ImageFont.truetype(str(candidate), size=size)
-    return ImageFont.load_default(size=size)
+    path, fallback = _resolve_font_path(family, bold, italic)
+    if path:
+        return ImageFont.truetype(path, size=size), path, fallback
+    font = ImageFont.load_default(size=size)
+    return font, "Pillow default", True

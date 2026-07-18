@@ -1405,6 +1405,17 @@ legend {
   text-decoration: none;
 }
 
+.task-history-actions {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 8px;
+}
+
+.task-history-actions form {
+  margin: 0;
+}
+
 .pagination {
   display: flex;
   align-items: center;
@@ -1427,6 +1438,16 @@ legend {
 
   .task-history-row {
     align-items: flex-start;
+  }
+
+  .task-history-actions {
+    width: 100%;
+  }
+
+  .task-history-actions form,
+  .task-history-actions button {
+    flex: 1 1 0;
+    width: 100%;
   }
 }
 

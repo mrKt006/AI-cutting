@@ -135,6 +135,7 @@
     const captionMeta = document.getElementById("caption-meta");
     let productionPrompt = "";
     let sourceContext = null;
+    const pagePromptVersion = {{ prompt_version | tojson }};
     const promptStorageKey = () => `ai-cutting-lab-prompt:${sourceContext?.prompt_version || "unknown"}`;
 
     const selectedSource = () => {
@@ -144,7 +145,7 @@
     const formatJson = (value) => JSON.stringify(value, null, 2);
     const escapeHtml = (value) => String(value ?? "").replace(/[&<>"']/g, (char) => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[char]));
     const deletionTypeLabel = (value) => ({stutter:"结巴",false_start:"假起始",exact_repeat:"精确重复",semantic_repeat:"语义重复",filler:"填充词",redundant:"赘词"}[value] || value || "删除");
-    const safetyReasonLabel = (value) => ({protected_content:"英文、数字或业务保护内容",policy_or_confidence:"类型或置信度未达标",non_contiguous_tokens:"删除范围不连续",overlapping_delete:"删除范围重叠",exact_repeat_not_found:"相邻位置没有完整重复",restart_prefix_not_found:"没有找到重新起句证据",deletion_budget_exceeded:"删除比例超过安全上限",redundancy_range_too_large:"赘词范围过大",orphaned_consequence:"删除后承接句失去前文",validated_redundancy:"高置信赘词且语义存活",verified:"本地证据验证通过",not_applied:"未执行"}[value] || value || "未执行");
+    const safetyReasonLabel = (value) => ({policy_or_confidence:"模式或置信度未达标",non_contiguous_tokens:"删除范围不连续",overlapping_delete:"删除范围重叠",deletion_budget_exceeded:"删除比例异常，已阻止任务",ai_semantic_decision:"采用 DeepSeek 语义决定",verified:"采用 DeepSeek 语义决定",not_applied:"未执行"}[value] || value || "未执行");
     const updatePromptCount = () => { promptCount.textContent = `${promptEditor.value.length} 字`; };
     const setRunState = (text, kind) => {
       runState.textContent = text;
@@ -167,6 +168,10 @@
         const response = await fetch(`/api/ai-lab/context?job_id=${encodeURIComponent(jobId)}&item=${encodeURIComponent(itemId)}`);
         const data = await response.json();
         if (!response.ok) throw new Error(data.detail || "载入失败");
+        if (data.prompt_version !== pagePromptVersion) {
+          location.reload();
+          return;
+        }
         sourceContext = data;
         productionPrompt = data.prompt;
         if (!keepPrompt || !promptEditor.value) {
@@ -194,7 +199,7 @@
     function showDeletion(deletion) {
       const accepted = deletion.accepted;
       captionStage.innerHTML = `<strong class="lab-deleted-preview">${escapeHtml(deletion.source_text)}</strong>`;
-      captionMeta.textContent = `${deletion.start.toFixed(2)}s – ${deletion.end.toFixed(2)}s · token ${deletion.start_i}–${deletion.end_i} · ${accepted ? "正式安全门允许删除" : "正式安全门拒绝，成片会保留"}`;
+      captionMeta.textContent = `${deletion.start.toFixed(2)}s – ${deletion.end.toFixed(2)}s · token ${deletion.start_i}–${deletion.end_i} · ${accepted ? "DeepSeek 决定删除" : "结构校验未执行，成片会保留"}`;
     }
     function renderDecisions(corrections, deletions) {
       if (!corrections.length && !deletions.length) {
@@ -203,7 +208,7 @@
         return;
       }
       const deletionRows = deletions.map((row) => `<div class="lab-decision-row ${row.accepted ? "accepted" : "rejected"}">
-        <span>${row.accepted ? "将删除" : "安全门拒绝，原文已保留"}</span>
+        <span>${row.accepted ? "将删除" : "结构校验未执行，原文已保留"}</span>
         <strong>${escapeHtml(row.source_text)}</strong>
         <small>token ${row.start_i}–${row.end_i} · ${escapeHtml(deletionTypeLabel(row.type))} · ${Math.round(Number(row.confidence || 0) * 100)}% · ${escapeHtml(safetyReasonLabel(row.safety_reason))}</small>
       </div>`).join("");
@@ -269,7 +274,7 @@
         const response = await fetch("/api/ai-lab/run", {
           method: "POST",
           headers: {"Content-Type": "application/json"},
-          body: JSON.stringify({job_id: jobId, item_id: itemId, prompt}),
+          body: JSON.stringify({job_id: jobId, item_id: itemId, prompt, prompt_version: pagePromptVersion}),
         });
         const data = await response.json();
         if (!response.ok) throw new Error(data.detail || "模拟失败");

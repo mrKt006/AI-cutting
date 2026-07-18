@@ -231,11 +231,19 @@ def main() -> int:
     timeline_request, _ = build_markup_request([
         token for segment in converted for token in segment["tokens"]
     ])
-    assert timeline_request["transcript"] == "繁體Claude没有逐字信息"
-    assert len(timeline_request["speech_timeline"]) == 2
-    assert timeline_request["speech_timeline"][0]["text"] == "繁體Claude"
-    assert timeline_request["speech_timeline"][0]["pause_after_ms"] == 200
-    assert timeline_request["speech_timeline"][0]["boundary_after"] == "asr_utterance"
+    assert "transcript" not in timeline_request
+    assert "speech_timeline" not in timeline_request
+    assert timeline_request["inline_transcript"] == "繁體Claude[0.2s]没有逐字信息"
+
+    inline_pause_request, _ = build_markup_request([
+        {"id": "u001-w001", "text": "在广", "start": 0.0, "end": 0.5},
+        {"id": "u001-w002", "text": "我们在广西", "start": 0.62, "end": 1.5},
+        {"id": "u001-w003", "text": "做获客系统", "start": 1.52, "end": 2.0},
+        {"id": "u002-w001", "text": "我们在广西做AI获客系统", "start": 2.0, "end": 3.0},
+    ])
+    assert inline_pause_request["inline_transcript"] == (
+        "在广我们在广西做获客系统我们在广西做AI获客系统"
+    )
 
     base_style = {"font_family": "Microsoft YaHei", "font_size": 64, "bold": True, "margin_x": 80}
     large_style = {**base_style, "font_size": 92, "outline_enabled": True, "outline_width": 8}
@@ -247,6 +255,38 @@ def main() -> int:
     wide_capacity = build_layout_capacity(base_style, 1920, 1920)
     assert large_capacity["absolute_max_units"] < base_capacity["absolute_max_units"]
     assert wide_capacity["absolute_max_units"] > base_capacity["absolute_max_units"]
+    landscape_capacity = build_layout_capacity(base_style, 1920, 1080)
+    assert landscape_capacity["recommended_max_units"] == 14
+    assert landscape_capacity["absolute_max_units"] == 16
+    assert landscape_capacity["physical_absolute_max_units"] > landscape_capacity["absolute_max_units"]
+    assert landscape_capacity["hard_width_px"] < landscape_capacity["physical_hard_width_px"]
+    simhei_context = build_layout_context({**base_style, "font_family": "SimHei"}, 1080, 1920)
+    missing_font_capacity = build_layout_capacity({**base_style, "font_family": "Definitely Missing Font"}, 1080, 1920)
+    assert simhei_context.font_path.lower().endswith("simhei.ttf")
+    assert not simhei_context.font_fallback
+    assert missing_font_capacity["font_fallback"]
+    missing_font_gate = _build_automatic_quality_gate(
+        {
+            "status": "ok",
+            "pipeline_version": "holistic-markup-v1",
+            "validation": {
+                "valid": True,
+                "caption_coverage": 1.0,
+                "pixel_overflows": 0,
+                "layout_capacity": missing_font_capacity,
+            },
+            "layout_decision": {"status": "validated_local", "chunks": []},
+        },
+        [],
+    )
+    assert not missing_font_gate["passed"]
+    assert "未安装" in missing_font_gate["blocking_reasons"][0]
+    stretched_context = build_layout_context(
+        {**base_style, "uniform_scale": False, "scale_x": 140, "scale_y": 100},
+        1080,
+        1920,
+    )
+    assert measure_text("获客体系AI", stretched_context) > measure_text("获客体系AI", base_context) * 1.35
 
     # A conservative per-token index hint must never override the authoritative
     # full-string pixel measurement when the complete caption still fits.
@@ -395,12 +435,23 @@ def main() -> int:
     )
     assert markup_result["validation"]["source_projection_exact"] is True
     assert markup_result["validation"]["caption_coverage"] == 1.0
-    assert [caption["text"] for caption in markup_result["captions"]] == ["这是一个", "一个示范文案获客系统"]
+    assert [caption["text"] for caption in markup_result["captions"]] == ["这是", "一个", "一个示范文案获客系统"]
     assert markup_result["validation"]["caption_coverage_basis"] == "all_source_tokens_before_verified_deletion"
     assert markup_result["layout_decision"]["source"] == "deepseek_semantics_deterministic_pixel_optimizer"
     assert markup_result["delete_ranges"][0]["type"] == "exact_repeat"
     assert len(markup_result["delete_ranges"][0]["token_ids"]) == 2
     assert markup_result["corrections"][0]["replacement"] == "获客"
+    duplicate_correction_tokens = tokens_from_text("我开的美茶店那我", 0.0, 1.0, prefix="duplicate-correction")
+    duplicate_correction_result = _materialize_holistic_markup_result(
+        "/我开的美茶店[美茶店=>美甲店]/那我/",
+        duplicate_correction_tokens,
+        base_capacity,
+        style=base_style,
+        width=1080,
+        height=1920,
+    )
+    assert duplicate_correction_result["corrections"][0]["replacement"] == "美甲店"
+    assert any("重复抄写" in row["reason"] for row in duplicate_correction_result["validation"]["markup_repairs"])
     omission_tokens = tokens_from_text("我们在广西", 0.0, 1.0, prefix="markup-omission")
     omission_result = _materialize_holistic_markup_result(
         "/在广西/",
@@ -427,26 +478,70 @@ def main() -> int:
         [repeated_day_segment], repeated_day_result, "standard"
     )
     assert repeated_day_removed and len(repeated_day_ids) == 2
-    assert repeated_day_result["applied_delete_ranges"][0]["validation"] == "adjacent_exact_repeat_left"
+    assert repeated_day_result["applied_delete_ranges"][0]["validation"] == "ai_semantic_decision"
 
-    # AI semantic spans are advisory. Even when it returns one physically
-    # impossible long span, the deterministic optimizer must find a complete,
-    # pixel-safe path without another model request.
-    optimizer_tokens = tokens_from_text("你的工厂你的服务告诉人工智能", 0.0, 2.0, prefix="markup-optimizer")
-    optimizer_result = _materialize_holistic_markup_result(
-        "/你的工厂|你的服务告诉人工智能/",
+    copied_delete_source = "每条视频左上角每条视频左下角挂上你"
+    copied_delete_tokens = tokens_from_text(copied_delete_source, 0.0, 2.0, prefix="copied-delete")
+    copied_delete_result = _materialize_holistic_markup_result(
+        "/[-每条视频左下角-]每条视频左下角挂上你/",
+        copied_delete_tokens,
+        base_capacity,
+        style=base_style,
+        width=1080,
+        height=1920,
+    )
+    assert copied_delete_result["deletion_candidates"][0]["source_indices"] == [0, 6]
+    assert any(
+        row.get("model_text") == "每条视频左下角" and row.get("restored_text") == "每条视频左上角"
+        for row in copied_delete_result["validation"]["markup_repairs"]
+    )
+
+    optimizer_tokens = tokens_from_text("你的工厂你的服务告诉AI", 0.0, 2.0, prefix="markup-optimizer")
+    missing_leading_delimiter_result = _materialize_holistic_markup_result(
+        "你的工厂/你的服务|告诉AI/",
         optimizer_tokens,
-        ai_break_capacity,
-        style=ai_break_style,
+        base_capacity,
+        style=base_style,
+        width=1080,
+        height=1920,
+    )
+    assert "".join(row["text"] for row in missing_leading_delimiter_result["captions"]) == "你的工厂你的服务告诉AI"
+    assert any("外层字幕分隔符" in row["reason"] for row in missing_leading_delimiter_result["validation"]["markup_repairs"])
+
+    # The pixel optimizer may choose only boundaries explicitly proposed by AI.
+    optimizer_result = _materialize_holistic_markup_result(
+        "/你的工厂|你的服务|告诉AI/",
+        optimizer_tokens,
+        base_capacity,
+        style=base_style,
         width=1080,
         height=1920,
     )
     assert optimizer_result["validation"]["caption_coverage"] == 1.0
-    assert all(caption["width_px"] <= ai_break_capacity["hard_width_px"] for caption in optimizer_result["captions"])
-    assert "".join(caption["text"] for caption in optimizer_result["captions"]) == "你的工厂你的服务告诉人工智能"
+    assert all(caption["width_px"] <= base_capacity["hard_width_px"] for caption in optimizer_result["captions"])
+    assert "".join(caption["text"] for caption in optimizer_result["captions"]) == "你的工厂你的服务告诉AI"
+    assert [caption["text"] for caption in optimizer_result["captions"]] == ["你的工厂", "你的服务告诉AI"]
     assert optimizer_result["validation"]["semantic_boundary_optimizer"]["status"] == "validated"
+    readable_tokens = tokens_from_text(
+        "帮了好几十个中小企业的老板重塑了他们的获客体系",
+        0.0,
+        4.0,
+        prefix="readable-limit",
+    )
+    readable_result = _materialize_holistic_markup_result(
+        "/帮了好几十个中小企业的老板|重塑了他们的获客体系/",
+        readable_tokens,
+        landscape_capacity,
+        style=base_style,
+        width=1920,
+        height=1080,
+    )
+    assert [row["text"] for row in readable_result["captions"]] == [
+        "帮了好几十个中小企业的老板",
+        "重塑了他们的获客体系",
+    ]
     semantic_priority_result = _materialize_holistic_markup_result(
-        "/你的工厂/你的服务|告诉人工智能/",
+        "/你的工厂/你的服务|告诉AI/",
         optimizer_tokens,
         base_capacity,
         style=base_style,
@@ -458,7 +553,7 @@ def main() -> int:
     possessive_source = "你只需要把你自己的产品信息你的工厂你的服务告诉AIAI能直接工作"
     possessive_tokens = tokens_from_text(possessive_source, 0.0, 4.0, prefix="markup-possessive")
     possessive_result = _materialize_holistic_markup_result(
-        "/你只需要把你自己的产品信息你的工厂你的服务/告诉AIAI能直接工作/",
+        "/你只需要|把你自己的产品信息/你的工厂/你的服务|告诉AI/AI能直接工作/",
         possessive_tokens,
         base_capacity,
         style=base_style,
@@ -469,10 +564,57 @@ def main() -> int:
     assert not any(text.startswith("告诉") for text in possessive_captions)
     assert "你的工厂" in possessive_captions
     assert any(text.startswith("你的服务告诉AI") for text in possessive_captions)
-    assert any(
-        row.get("source") == "parallel_possessive_heuristic"
-        for row in possessive_result["validation"]["semantic_boundary_optimizer"]["used_ai_boundaries"]
+    assert possessive_result["validation"]["semantic_boundary_optimizer"]["used_local_boundaries"] == []
+
+    # A missed AI `|` must not invalidate a complete transcript. The pixel
+    # optimizer may add a guarded local boundary only when the AI span cannot
+    # physically fit, while preserving exact source coverage.
+    no_boundary_tokens = tokens_from_text("看着玻璃外的形形色色的同学们", 0.0, 2.0, prefix="no-local-break")
+    local_fallback_result = _materialize_holistic_markup_result(
+        "/看着玻璃外的形形色色的同学们/",
+        no_boundary_tokens,
+        ai_break_capacity,
+        style=ai_break_style,
+        width=1080,
+        height=1920,
     )
+    assert "".join(row["text"] for row in local_fallback_result["captions"]) == "看着玻璃外的形形色色的同学们"
+    assert local_fallback_result["validation"]["pixel_overflows"] == 0
+    assert local_fallback_result["validation"]["semantic_boundary_optimizer"]["used_local_boundaries"]
+
+    missed_pipe_tokens = tokens_from_text(
+        "单条获客视频跑了四十多万的播放量",
+        0.0,
+        3.0,
+        prefix="missed-pipe",
+    )
+    missed_pipe_result = _materialize_holistic_markup_result(
+        "/单条获客视频跑了四十多万的播放量/",
+        missed_pipe_tokens,
+        ai_break_capacity,
+        style=ai_break_style,
+        width=1080,
+        height=1920,
+    )
+    assert "".join(row["text"] for row in missed_pipe_result["captions"]) == "单条获客视频跑了四十多万的播放量"
+    assert all(row["width_px"] <= ai_break_capacity["hard_width_px"] for row in missed_pipe_result["captions"])
+
+    correction_boundary_tokens = tokens_from_text(
+        "客户循盘上了系统",
+        0.0,
+        2.0,
+        prefix="correction-boundary",
+    )
+    correction_boundary_result = _materialize_holistic_markup_result(
+        "/客户[循盘=>询盘]/上了系统/",
+        correction_boundary_tokens,
+        base_capacity,
+        style=base_style,
+        width=1080,
+        height=1920,
+    )
+    assert [row["text"] for row in correction_boundary_result["captions"]] == ["客户询盘", "上了系统"]
+    assert correction_boundary_result["validation"]["semantic_boundary_optimizer"]["used_local_boundaries"] == []
     ascii_repeat_tokens = [
         {"id": "ascii-w1", "text": "告诉", "start": 0.0, "end": 0.4},
         {"id": "ascii-w2", "text": "AI", "start": 0.4, "end": 0.7},
@@ -575,8 +717,10 @@ def main() -> int:
     assert "你的工厂你的服务告诉AI" in target_request_input
     assert "排版参考容量" in target_request_input
     assert "真实字体全局选择" in target_request_input
-    assert "带时间信息的只读口播视图" in target_request_input
-    assert "ASR 话语段" in target_request_input
+    assert "完整口播（只出现一次）" in target_request_input
+    assert "[0.4s]" in target_request_input
+    assert "去掉这些标记后的文字" in target_request_input
+    assert target_request_input.count("你的工厂你的服务告诉AI") == 1
     assert "hard_end_i" not in target_request_input
     assert "response_format" not in target_request_body
 
@@ -594,7 +738,10 @@ def main() -> int:
     assert flash_analysis["status"] == "ok"
     flash_request = flash_call.call_args.args[0]
     flash_request_body = json.loads(flash_request.data.decode("utf-8"))
-    assert flash_request_body["thinking"] == {"type": "disabled"}
+    assert flash_request_body["thinking"] == {"type": "enabled"}
+    assert flash_request_body["reasoning_effort"] == "high"
+    assert flash_request_body["max_tokens"] == 12288
+    assert "temperature" not in flash_request_body
 
     with patch("urllib.request.urlopen", return_value=FakeResponse(target_payload)) as pro_call:
         pro_analysis = analyze_transcript(
@@ -612,7 +759,7 @@ def main() -> int:
     pro_request_body = json.loads(pro_request.data.decode("utf-8"))
     assert pro_request_body["thinking"] == {"type": "enabled"}
     assert pro_request_body["reasoning_effort"] == "high"
-    assert pro_request_body["max_tokens"] == 32768
+    assert pro_request_body["max_tokens"] == 12288
     assert "temperature" not in pro_request_body
 
     length_payload = {
@@ -736,11 +883,10 @@ def main() -> int:
             },
         ]
     }
-    unsafe_removed, _ = _ai_removal_segments([restart_segment], unsafe_analysis, "standard")
-    assert not unsafe_removed
+    unsafe_removed, unsafe_removed_ids = _ai_removal_segments([restart_segment], unsafe_analysis, "standard")
+    assert unsafe_removed and restart_tokens[-1]["id"] in unsafe_removed_ids
     assert {item["skip_reason"] for item in unsafe_analysis["skipped_delete_ranges"]} == {
         "non_contiguous_tokens",
-        "missing_adjacent_evidence",
     }
 
     protected_tokens = tokens_from_text("24小时24小时在线", 0.0, 2.0, prefix="protected-delete")
@@ -755,9 +901,9 @@ def main() -> int:
             }
         ]
     }
-    protected_removed, _ = _ai_removal_segments([protected_segment], protected_analysis, "standard")
-    assert not protected_removed
-    assert protected_analysis["skipped_delete_ranges"][0]["skip_reason"] == "protected_content"
+    protected_removed, protected_removed_ids = _ai_removal_segments([protected_segment], protected_analysis, "standard")
+    assert protected_removed and protected_tokens[0]["id"] in protected_removed_ids
+    assert not protected_analysis["skipped_delete_ranges"]
 
     trailing_tokens = [
         {"id": "tail-1", "text": "起", "start": 7.10, "end": 7.36},
@@ -851,7 +997,8 @@ def main() -> int:
         dangerous_condition,
         "standard",
     )
-    assert not dangerous_removed
+    assert dangerous_removed
+    assert dangerous_condition["applied_delete_ranges"][0]["validation"] == "ai_semantic_decision"
 
     semantic_tokens = tokens_from_text("不是他们突然变勇敢了是因为做视频", 0.0, 3.0, prefix="semantic")
     semantic_analysis = {

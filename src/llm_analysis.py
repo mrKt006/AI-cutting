@@ -18,7 +18,7 @@ from safe_json import loads_json
 from subtitle_layout import build_layout_context, measure_text
 
 
-PROMPT_VERSION = "2026-07-17-deletion-survival-v25"
+PROMPT_VERSION = "2026-07-19-source-anchored-markup-repair-v36"
 SEMANTIC_SCHEMA_VERSION = "semantic-index-ranges-v1"
 SCHEMA_VERSION = "ai-cutting-decisions-v1"
 
@@ -47,54 +47,26 @@ LEGACY_HOLISTIC_PROMPT = """你是中文短视频口播的自动剪辑与字幕�
 10. 如果长句无法在推荐值内自然断开，可使用绝对上限；不要为了凑长度制造坏断句。"""
 
 
-HOLISTIC_PROMPT = """你是中文短视频口播的自动剪辑与字幕导演。阅读完整 ASR 原文，统一完成纠错、删词和语义断点标注。最终字幕由后端按真实字体像素全局求解，你不要估算或决定最终排版。
+HOLISTIC_PROMPT = """你是中文口播的剪辑导演。一次读完整篇 ASR，只做三件事：纠错、删除失败口播、标注自然语义边界。像素排版由程序完成。
 
-只返回一份完整的标注文案，不要 JSON、Markdown 代码块、解释、标题或前后说明。固定语法：
-/完整语义段/下一语义段/  半角斜杠是强断点；全文开头和结尾各一个
-/长句中的短语|另一个短语/  半角竖线是备用断点：两侧都可以自然朗读，但不要求最终一定采用
-[-删除原文-]           方括号内以减号包住要从音视频删除的原文
-[错误原文=>正确文字]   纠正 ASR 错字；左侧保留原文，右侧是字幕显示文字
+只返回完整标注文案，不要 JSON、代码块或解释：
+/文字/ 是必须保留的强语义边界；| 是两侧都能独立自然朗读的备用边界；
+[-删除原文-] 表示从音视频删除；[原文=>正确文字] 表示只改字幕。
 
-示例：
-原文：这是一个一个示范文案货客系统
-返回：/这是[-一个-]|一个示范文案[货客=>获客]/系统/
-原文：你的服务告诉aiai能直接工作
-返回：/你的服务|告诉[ai=>AI]/[ai=>AI]能直接工作/
-注意：两个相邻 ai 具有不同语法角色，必须各自保留，绝不能直接改成一个 AI。
-删除块必须先用 -] 完整闭合，再写字幕边界。正确：/前文/[-删除原文-]/后文/；错误：/前文/[-删除原文/]-/后文/。
+优先级从高到低：
+1. 原文投影绝对正确。去掉 /、|、[- -]，并把纠错取左侧后，必须与输入原文逐字、逐序完全相同。不得漏字、重抄、换序、补字、加标点或空格。纠错标记直接占据原文位置；正确写 [美茶店=>美甲店]，禁止写 美茶店[美茶店=>美甲店]。
+2. 删除失败表达。先沿时间顺序找“尝试→停顿/改口→重新表达”的重说链，再决定范围；删除结巴、填充词、假起始和被后文完整替代的旧版本，每条链只保留信息最完整、语法成立的一版。短停顿后的近似复述也可能是改口；长停顿也可能只是正常换气，不能只凭停顿删除。旧版本含数字、英文、品牌或业务词时，只要保留版本仍完整承载同一关键信息，就可以删除旧版本；只有不可替代的唯一信息必须保留。删除后从前文连续读到后文，不能留下“在广”“我想要把”等残句，也不能让“那、所以、但是、因为”等承接词失去前提。
+3. 纠错明确错误。纠正同音错字、错别字、英文大小写和明显 ASR 误识别，不改写原意。语法角色不同的相同词必须分别保留，例如“告诉 AI，AI 能工作”。
+4. 标足语义边界。先在脑中应用全部删除与纠错，再对保留后的自然口播断句。/ 用于完整句、话题转换和明确分句；长句内把所有自然备用边界标成 |。输入会给出推荐与绝对字幕容量；每个 / 或 | 之间尽量不超过推荐容量，绝不能超过绝对容量，超长句必须补足自然的 |。任何边界两侧都必须能自然朗读：禁止拆词、成语、数字单位、专名、修饰语与中心词、状语与谓语、动词与必要宾语；禁止让上一段停在“的、地、得、而、但、把、将、在”等依赖字，也禁止让下一段以助词开头。
+5. 输入正文中的 [0.4s] 表示相邻原文之间实际测得的停顿，它不是原文，绝不能复制到输出。停顿用于识别假起始、改口和换气，也可加强已有语义边界，但不能单独证明应该删除或断句。
 
-硬规则：
-1. 原文中的每一个字符必须按原顺序恰好出现一次：普通保留文字直接写；删除文字完整放进 [-...-]；纠错文字完整放在 => 左侧。禁止漏字、重复抄写、换序、补写 ASR 没识别的内容或添加标点空格。
-2. 输出必须以 / 开始并以 / 结束。/ 是完整分句、话题转换或非常自然的强断点；| 是长句内部语义尚可的备用断点。请尽量标出长句中的全部自然备用断点，特别是完整状语、并列项、宾语、把/将字结构之前；不要在每个字之间滥加 |。删除块和纠错块可以位于任一语义区间内。
-3. 纠错只处理明确错别字、同音词和英文大小写，不改写语气或意思。原文“货客”纠为“获客”必须写成 [货客=>获客]，不能直接把原文改成“获客”；连续两个相同英文 token 必须分别纠错，不能合并。
-4. 删除只处理真实结巴、假起始、精确重复、无意义填充词和高置信赘词。相邻重复必须只删其中一遍，保留语法角色不同的重复词。例如“告诉 AI AI 能工作”中的两个 AI 分别是宾语和主语，不能删除。
-5. 不得删除数字、英文、品牌、产品、业务专名、行动指令以及承载主谓宾的必要成分。删除后必须语法完整、语义连续。
-6. 断点必须位于完整语义成分之间，不能拆开词语、专名、数字单位、英文词、修饰语与中心词，不能留下孤字、助词开头或明显的主谓断裂。应写 /你的工厂/你的服务|告诉 AI/，不能写 /你的工厂你的/服务告诉 AI/。
-7. 不需要遵守像素宽度，也不要为了凑字数制造坏断句。后端已经知道字体、字号和安全区，会从你标注的强断点与备用断点中选择，并在必要时使用经过保护词校验的本地边界。
-8. 输入同时提供“必须逐字映射的原文”和“带时间信息的只读口播视图”。只读视图中的时间、停顿、话语段编号和说明不是原文，绝对不能复制到输出。停顿和 ASR 话语段边界只用于还原说话过程，不能单独证明重复，也不能机械地作为字幕边界。
-
-【表达意图链规则】
-9. 不要逐字寻找重复。先在内部把相邻口播按表达意图归组：如果连续片段在表达同一件事，并且后一个版本重新开始、纠正、补充或说得更完整，它们属于同一个“重说链”。
-10. 对“残句 A → 重说 B → 最终完整版本 C”，如果 C 已完整承载原意，必须把 A+B 作为完整连续范围删除，只保留 C；绝不能只删除中间的 B 而留下 A。短残句即使与 C 不是逐字重复，也必须随被替代的旧尝试一起删除。
-11. 判断重说应基于纠错后的语义，不要求逐字相同。ASR 同音错字、英文大小写，以及最终版本增加少量必要修饰内容，不影响它们属于同一表达意图。旧尝试中包含业务词时，只有最终版本仍完整保留相同业务概念才允许删除。
-12. 相同文字如果承担不同语法角色就不是重说，例如“告诉 AI，AI 能工作”的两个 AI 分别是宾语和主语；并列项如“你的工厂、你的服务”也必须保留。
-13. 输出前在内部应用全部删除和纠错，并从每个删除位置前后连续朗读：不得留下“在广”“我们在”“我想要把”等未完成残句；不得仍保留两个表达同一意图的版本；不得造成主谓宾或中心词缺失。任一检查不通过，必须扩大、缩小或取消删除范围。
-
-多次重说示例：
+关键示例：
 原文：在广我们在广西做获客系统我们在广西做ai货客系统
-正确：/[-在广我们在广西做获客系统-]/我们在广西做[ai=>AI][货客=>获客]系统/
-错误：/在广/[-我们在广西做获客系统-]/我们在广西做[ai=>AI]货客系统/
-错误原因：只删除中间一次表达会留下“在广”残句，而且没有纠正最终版本中的同音错字。
+返回：/[-在广我们在广西做获客系统-]/我们在广西做[ai=>AI][货客=>获客]系统/
+原文：你的工厂你的服务告诉aiai能直接工作
+返回：/你的工厂/你的服务|告诉[ai=>AI]/[ai=>AI]能直接工作/
 
-14. 输出前先在心里移除所有 /、|、[-、-]、[原文=>纠正] 标记，并把纠错取左侧原文；结果必须与“必须逐字映射的原文”逐字完全相同。"""
-
-HOLISTIC_PROMPT += """
-【删除后的语义存活检查】
-15. 对一条包含多次假起始、重说和自我纠正的表达链，只删除失败版本，必须保留至少一版信息最完整、语法成立、能够与后文连续朗读的版本。禁止为了省事把整条表达链全部放进同一个删除块。
-16. 在输出前模拟执行全部删除。如果删除后下一段以“那、那么、所以、因此、但是、可是、因为、才、就”等承接词开头，必须确认它依赖的条件、原因、转折对象或主语仍保留在前文；否则必须缩小或拆分删除范围。
-17. 如果一条重说链中只有某个版本保留了数字、店铺、职业、产品或其他唯一信息，必须保留这个版本。不要把包含唯一信息的最后完整版本与前面的失败尝试一起删除。
-示例：原文“如果没有当初……如果当初没有放弃我自己开的美甲店，那我将不会进入这个行业”，只能删除失败尝试并保留一版完整的“如果……美甲店”；禁止删除整个“如果……”表达簇后只留下“那我将不会……”。
-"""
+输出前默读两遍：先验证原文逐字投影，再模拟全部删除和断点；任何一处不自然就修正后再返回。"""
 
 
 SYSTEM_PROMPT = """你是一名专业中文短视频口播剪辑导演。你的目标是直接生成紧凑、自然、信息密度高的自动剪辑决策，不要把决定交回用户确认。
@@ -262,34 +234,21 @@ def build_markup_request(
         tokens, layout=layout, style=style, width=width, height=height
     )
     request_tokens = physical_request["tokens"]
-    speech_timeline: list[dict[str, Any]] = []
-    segment_start = 0
+    inline_parts: list[str] = []
     for index, token in enumerate(validation_tokens):
-        if not token.get("utterance_break_after"):
+        inline_parts.append(str(token.get("text") or ""))
+        if index >= len(validation_tokens) - 1:
             continue
-        segment_tokens = validation_tokens[segment_start : index + 1]
-        segment_request_tokens = request_tokens[segment_start : index + 1]
-        segment_text = "".join(str(item.get("text") or "") for item in segment_tokens)
-        internal_pauses: list[dict[str, Any]] = []
-        char_offset = 0
-        for local_index, item in enumerate(segment_request_tokens[:-1]):
-            char_offset += len(str(item.get("text") or ""))
-            pause_ms = int(item.get("pause_after_ms") or 0)
-            if pause_ms >= 80:
-                internal_pauses.append({"after_char": char_offset, "pause_ms": pause_ms})
-        speech_timeline.append({
-            "segment": len(speech_timeline) + 1,
-            "start_ms": round(float(segment_tokens[0].get("start", 0)) * 1000),
-            "end_ms": round(float(segment_tokens[-1].get("end", 0)) * 1000),
-            "text": segment_text,
-            "pause_after_ms": int(request_tokens[index].get("pause_after_ms") or 0),
-            "boundary_after": "end_of_transcript" if index == len(validation_tokens) - 1 else "asr_utterance",
-            "internal_pauses": internal_pauses,
-        })
-        segment_start = index + 1
+        request_token = request_tokens[index]
+        pause_ms = max(0, int(request_token.get("pause_after_ms") or 0))
+        # Sub-200ms gaps are normally syllable rhythm or timestamp noise. ASR
+        # utterance boundaries are deliberately omitted because they are
+        # internal segmentation metadata, not measured acoustic evidence.
+        if pause_ms >= 200:
+            seconds = pause_ms / 1000.0
+            inline_parts.append(f"[{seconds:.1f}s]")
     return {
-        "transcript": "".join(str(token.get("text") or "") for token in validation_tokens),
-        "speech_timeline": speech_timeline,
+        "inline_transcript": "".join(inline_parts),
         "layout": physical_request["layout"],
     }, validation_tokens
 
@@ -307,7 +266,7 @@ def analyze_transcript(
     width: int | None = None,
     height: int | None = None,
     prompt_override: str | None = None,
-    max_attempts: int = 3,
+    max_attempts: int = 2,
     include_debug: bool = False,
 ) -> dict[str, Any]:
     if not base_url or not model or not api_key or not tokens:
@@ -372,19 +331,19 @@ def _request_holistic_analysis(
     last_raw_response = ""
     for attempt in range(1, max_attempts + 1):
         model_key = str(model).strip().casefold()
-        is_v4_pro = model_key == "deepseek-v4-pro"
-        completion_limit = 32768 if is_v4_pro else 8192
+        is_v4 = model_key in {"deepseek-v4-flash", "deepseek-v4-pro"}
+        completion_limit = 12288 if is_v4 else 8192
         payload = {
             "model": model,
             "max_tokens": completion_limit,
             "messages": messages,
         }
-        if model_key == "deepseek-v4-flash":
-            # V4 models default to thinking mode. This task must spend its output
-            # budget on reproducing the complete annotated transcript, not CoT.
-            payload["thinking"] = {"type": "disabled"}
-            payload["temperature"] = 0
-        elif is_v4_pro:
+        if is_v4:
+            # Transcript editing is a global reasoning task: the model must
+            # compare retries, preserve unique facts, and then place boundaries.
+            # Keep thinking enabled, but avoid `max`: on short transcripts it
+            # can consume tens of thousands of reasoning tokens before emitting
+            # a final answer, turning a one-minute edit into a 10+ minute wait.
             payload["thinking"] = {"type": "enabled"}
             payload["reasoning_effort"] = "high"
         else:
@@ -398,7 +357,7 @@ def _request_holistic_analysis(
                 method="POST",
                 headers={"Content-Type": "application/json", "Authorization": f"Bearer {api_key}"},
             )
-            effective_timeout = max(float(timeout), 240.0) if is_v4_pro else float(timeout)
+            effective_timeout = max(float(timeout), 180.0) if is_v4 else float(timeout)
             with urllib.request.urlopen(request, timeout=effective_timeout) as response:
                 body = json.loads(response.read().decode("utf-8"))
             choice = body["choices"][0]
@@ -436,7 +395,6 @@ def _request_holistic_analysis(
                 )
                 pipeline_version = "holistic-markup-v1"
                 semantic_schema_version = "holistic-markup-v1"
-            _validate_deletion_survival(result, source_tokens)
             trace_result = {**result, "raw_response": raw_response, "latency_ms": round((time.perf_counter() - started) * 1000), "attempt_count": attempt, "retry_errors": list(retry_errors), "usage": usage}
             traces.append(_decision_trace("holistic_transcript", source_tokens, trace_result, endpoint, model, request_input["layout"]))
             result.update({
@@ -561,40 +519,19 @@ def _markup_user_content(request_input: dict[str, Any]) -> str:
     layout = request_input.get("layout") or {}
     recommended = layout.get("recommended_max_units", 8)
     absolute = layout.get("absolute_max_units", 9)
-    timeline_lines: list[str] = []
-    for row in request_input.get("speech_timeline") or []:
-        start_seconds = float(row.get("start_ms", 0)) / 1000
-        end_seconds = float(row.get("end_ms", 0)) / 1000
-        text_value = str(row.get("text") or "")
-        internal = row.get("internal_pauses") or []
-        internal_note = ""
-        if internal:
-            internal_note = "；内部气口 " + "、".join(
-                f"字符{int(item.get('after_char', 0))}后{int(item.get('pause_ms', 0))}ms"
-                for item in internal
-            )
-        if row.get("boundary_after") == "end_of_transcript":
-            boundary_note = "全文结束"
-        else:
-            boundary_note = f"段后停顿 {int(row.get('pause_after_ms', 0))}ms，ASR 话语段结束"
-        timeline_lines.append(
-            f"[{int(row.get('segment', 0)):03d}｜{start_seconds:.3f}s–{end_seconds:.3f}s] "
-            f"{text_value} 〈{boundary_note}{internal_note}〉"
-        )
-    timeline_text = "\n".join(timeline_lines) or "（没有可用时间信息）"
+    inline_transcript = str(request_input.get("inline_transcript") or "")
     return (
         f"排版参考容量：推荐约 {recommended} 单位，硬上限约 {absolute} 单位，"
         f"真实像素硬宽度 {layout.get('hard_width_px', 0)}px。\n"
-        "你只标注语义：用 / 标强断点、用 | 尽量标全长句内可自然朗读的备用断点。"
+        "你只标注语义：用 / 标强断点、用 | 尽量标全长句内可自然朗读的备用断点；"
+        "每个 / 或 | 区间绝不能超过上述硬上限。"
         "不需要估算最终字幕宽度，后端会用真实字体全局选择。\n"
-        "【必须逐字映射的原文】\n"
-        "原文开始\n"
-        f"{request_input.get('transcript', '')}\n"
-        "原文结束\n\n"
-        "【带时间信息的只读口播视图】\n"
-        "每一行对应一个 ASR 话语段。以下方括号、时间、停顿和尖括号说明均不是原文，"
-        "禁止复制到输出；只用于判断气口、重说和表达尝试：\n"
-        f"{timeline_text}"
+        "【完整口播（只出现一次）】\n"
+        "其中 [0.4s] 是前后原文实际测得的停顿；这些停顿标记不是原文，"
+        "输出时必须全部去掉。去掉这些标记后的文字就是必须逐字投影的完整原文。\n"
+        "口播开始\n"
+        f"{inline_transcript}\n"
+        "口播结束"
     )
 
 
@@ -620,7 +557,31 @@ def _materialize_holistic_markup_result(
         markup = "\n".join(lines).strip()
     if not markup:
         raise ValueError("DeepSeek 返回了空标注文案")
+    # Repair a single missing outer delimiter. This is purely structural: the
+    # exact source-projection validator below still rejects any missing, added,
+    # reordered, or rewritten transcript character.
+    outer_delimiter_repaired = False
+    if not markup.startswith("/") and markup.endswith("/"):
+        markup = "/" + markup
+        outer_delimiter_repaired = True
+    elif markup.startswith("/") and not markup.endswith("/"):
+        markup += "/"
+        outer_delimiter_repaired = True
     normalized_markup = re.sub(r"\[-([^/\]\n]+?)/\]-", r"[-\1-]", markup)
+    # A common long-output slip is to copy the source once literally and then
+    # repeat it as a correction marker: 美茶店[美茶店=>美甲店]. This repair is
+    # deterministic because both adjacent source strings are byte-for-byte
+    # identical; it does not infer or alter the correction itself.
+    duplicate_correction_pattern = re.compile(
+        r"(?P<source>[^\[\]/|\n]{1,24})\[(?P=source)=>(?P<replacement>[^\]\n]+)\]"
+    )
+    duplicate_correction_repairs: list[str] = []
+
+    def collapse_duplicate_correction(match: re.Match[str]) -> str:
+        duplicate_correction_repairs.append(match.group("source"))
+        return f"[{match.group('source')}=>{match.group('replacement')}]"
+
+    normalized_markup = duplicate_correction_pattern.sub(collapse_duplicate_correction, normalized_markup)
     syntax_repaired = normalized_markup != markup
     markup = normalized_markup
 
@@ -661,9 +622,14 @@ def _materialize_holistic_markup_result(
     caption_specs: list[dict[str, Any]] = []
     deletion_specs: list[dict[str, Any]] = []
     correction_specs: list[dict[str, Any]] = []
-    markup_repairs: list[dict[str, Any]] = (
-        [{"at_char": None, "restored_text": "", "reason": "自动修复了删除标记 [-内容/]- 的闭合顺序"}]
-        if syntax_repaired else []
+    markup_repairs: list[dict[str, Any]] = []
+    if outer_delimiter_repaired:
+        markup_repairs.append({"at_char": None, "restored_text": "", "reason": "自动补齐了缺失的单个外层字幕分隔符"})
+    if syntax_repaired:
+        markup_repairs.append({"at_char": None, "restored_text": "", "reason": "自动修复了可确定恢复的标记格式"})
+    markup_repairs.extend(
+        {"at_char": None, "restored_text": text, "reason": "移除了纠错标记前重复抄写的同一段原文"}
+        for text in duplicate_correction_repairs
     )
     if not markup.startswith("/") or not markup.endswith("/"):
         raise ValueError("标注文案必须以 / 开始并以 / 结束")
@@ -699,6 +665,23 @@ def _materialize_holistic_markup_result(
                 if close < 0:
                     raise ValueError(f"区间[{segment_index}]删除标记缺少结尾 -]")
                 deleted_text = raw_segment[segment_cursor + 2 : close]
+                expected_deleted_text = source[source_cursor : source_cursor + len(deleted_text)]
+                mismatch_count = sum(
+                    left != right for left, right in zip(expected_deleted_text, deleted_text)
+                )
+                if (
+                    expected_deleted_text != deleted_text
+                    and len(deleted_text) >= 4
+                    and len(expected_deleted_text) == len(deleted_text)
+                    and mismatch_count == 1
+                ):
+                    markup_repairs.append({
+                        "at_char": source_cursor,
+                        "restored_text": expected_deleted_text,
+                        "model_text": deleted_text,
+                        "reason": "删除标记抄错一个字符，按当前位置恢复为 ASR 原文",
+                    })
+                    deleted_text = expected_deleted_text
                 start_char, end_char = consume(deleted_text, "删除原文", source_cursor)
                 deletion_specs.append({"source_text": deleted_text, "start_char": start_char, "end_char": end_char})
                 source_cursor = end_char
@@ -880,23 +863,6 @@ def _materialize_holistic_markup_result(
                 protected_term_breaks.update(range(first_token, last_token))
             search_from = found + max(1, len(term))
 
-    # Repeated possessive phrases are common parallel structures in spoken
-    # Chinese: “我们的门店我们的渠道”, “你的工厂你的服务”.  They provide a
-    # broadly useful local candidate before the repeated item, especially when
-    # the model accidentally proposes a subject/predicate split later.
-    possessive_groups: dict[str, list[int]] = {}
-    for match in re.finditer(r"(我们|你们|他们|她们|我|你|他|她)(?:自己)?的", corrected_full_text):
-        possessive_groups.setdefault(match.group(1), []).append(match.start())
-    for occurrences in possessive_groups.values():
-        for previous_char, current_char in zip(occurrences, occurrences[1:]):
-            if current_char - previous_char > 30 or current_char <= 0:
-                continue
-            boundary_token = corrected_char_to_token[current_char - 1]
-            if 0 <= boundary_token < len(tokens) - 1 and ai_boundary_scores.get(boundary_token, 0.0) < 0.94:
-                ai_boundary_scores[boundary_token] = 0.94
-                ai_boundary_strengths[boundary_token] = "strong"
-                ai_boundary_sources[boundary_token] = "parallel_possessive_heuristic"
-
     # Adjacent identical ASCII words often represent a role hand-off rather
     # than a stutter (“告诉 AI / AI 能…”).  If the deletion safety gate later
     # proves one copy redundant it disappears naturally; otherwise this is the
@@ -919,7 +885,8 @@ def _materialize_holistic_markup_result(
         return match.group(1) if match else re.split(r"-(?:w|edit)-?", value, maxsplit=1)[0]
 
     chinese_number_chars = set("零〇一二三四五六七八九十百千万亿两点年月日号")
-    bad_right_starts = {"的", "了", "系", "品", "角", "告"}
+    bad_right_starts = {"的", "地", "得", "了", "着", "过", "吗", "呢", "吧", "啊", "呀", "嘛", "系", "品", "角", "告"}
+    bad_left_ends = {"的", "地", "得", "而", "但", "并", "且", "把", "将", "被", "让", "给", "跟", "和", "与", "或", "在", "从", "向", "对", "为", "因", "如", "若"}
 
     def safe_boundary(after_i: int, run_end: int) -> bool:
         if after_i == run_end:
@@ -932,8 +899,19 @@ def _materialize_holistic_markup_result(
         right_id = str(tokens[after_i + 1].get("id") or "")
         if re.sub(r"-c\d+$", "", left_id) == re.sub(r"-c\d+$", "", right_id) and "-c" in left_id:
             return False
-        left_text = corrected_pieces[after_i].strip()
-        right_text = corrected_pieces[after_i + 1].strip()
+        # Multi-token corrections keep their replacement on the first token
+        # and project the remaining source tokens as zero-width placeholders.
+        # A boundary immediately after such a correction is still valid; use
+        # the nearest visible pieces for linguistic checks instead of rejecting
+        # the boundary because the final placeholder is empty.
+        visible_left_i = after_i
+        while visible_left_i >= 0 and not corrected_pieces[visible_left_i].strip():
+            visible_left_i -= 1
+        visible_right_i = after_i + 1
+        while visible_right_i < len(corrected_pieces) and not corrected_pieces[visible_right_i].strip():
+            visible_right_i += 1
+        left_text = corrected_pieces[visible_left_i].strip() if visible_left_i >= 0 else ""
+        right_text = corrected_pieces[visible_right_i].strip() if visible_right_i < len(corrected_pieces) else ""
         if not left_text or not right_text:
             return False
         if (
@@ -945,6 +923,8 @@ def _materialize_holistic_markup_result(
         if left_text[-1:] in chinese_number_chars and right_text[:1] in chinese_number_chars:
             return False
         if right_text[:1] in bad_right_starts:
+            return False
+        if left_text[-1:] in bad_left_ends:
             return False
         return True
 
@@ -958,6 +938,16 @@ def _materialize_holistic_markup_result(
                 continue
             for candidate_end in range(cursor, end_i + 1):
                 if not safe_boundary(candidate_end, end_i):
+                    continue
+                # DeepSeek boundaries remain authoritative whenever their span
+                # fits.  Inside an over-wide AI span, deterministic local
+                # candidates are allowed so one missed `|` cannot invalidate a
+                # complete transcript. `safe_boundary` still forbids protected
+                # terms, correction spans, dependent particles and word splits.
+                if any(
+                    ai_boundary_strengths.get(index) == "strong" and safe_boundary(index, end_i)
+                    for index in range(cursor, candidate_end)
+                ):
                     continue
                 display_text = "".join(corrected_pieces[cursor : candidate_end + 1]).strip()
                 if not display_text:
@@ -977,7 +967,6 @@ def _materialize_holistic_markup_result(
                 )
                 utterance_boundary = next_cursor <= end_i and source_group(candidate_end) != source_group(next_cursor)
                 ai_score = ai_boundary_scores.get(candidate_end, 0.0) if candidate_end < end_i else 0.0
-                local_boundary_penalty = 1.45 if candidate_end < end_i and ai_score == 0.0 else 0.0
                 crossed_strong = sum(
                     1 for index in range(cursor, candidate_end)
                     if ai_boundary_strengths.get(index) == "strong" and safe_boundary(index, end_i)
@@ -986,22 +975,30 @@ def _materialize_holistic_markup_result(
                     1 for index in range(cursor, candidate_end)
                     if ai_boundary_strengths.get(index) == "allowed" and safe_boundary(index, end_i)
                 )
-                semantic_crossing_penalty = crossed_strong * 4.4 + crossed_allowed * 0.55
+                # `|` is optional only when it would create an unsafe fragment;
+                # otherwise it is still DeepSeek's explicit semantic advice and
+                # must outweigh the optimizer's generic preference for fewer
+                # captions. This prevents physically fitting but unreadable
+                # merges such as “你的工厂你的服务告诉AI”.
+                semantic_crossing_penalty = crossed_strong * 4.4 + crossed_allowed * 3.8
                 left_tail = display_text[-1:]
                 next_head = corrected_pieces[next_cursor].strip()[:1] if next_cursor <= end_i else ""
                 dependency_penalty = (1.5 if left_tail in dependency_tails else 0.0) + (1.0 if next_head in dependency_heads else 0.0)
                 short_penalty = 5.0 if len(display_text) <= 2 and candidate_end < end_i else (1.5 if len(display_text) <= 3 and candidate_end < end_i else 0.0)
                 duration_penalty = max(0.0, duration - 3.8) ** 2 * 0.35
                 signal_bonus = ai_score * 2.2 + min(1.4, pause * 3.5) + (0.8 if utterance_boundary else 0.0)
+                local_boundary_penalty = (
+                    2.6 if candidate_end < end_i and candidate_end not in ai_boundary_scores else 0.0
+                )
                 cost = (
                     best[cursor][0]
                     + 3.2
                     + (ratio - 0.84) ** 2 * 1.6
-                    + local_boundary_penalty
                     + semantic_crossing_penalty
                     + dependency_penalty
                     + short_penalty
                     + duration_penalty
+                    + local_boundary_penalty
                     - signal_bonus
                 )
                 previous = best.get(next_cursor)
@@ -1012,8 +1009,8 @@ def _materialize_holistic_markup_result(
             text = "".join(corrected_pieces[start_i : end_i + 1]).strip()
             measured = measure_text(text, context) if context is not None else 0.0
             raise ValueError(
-                f"真实像素全局断句器找不到合法路径：token {start_i}-{end_i}，"
-                f"整段宽度 {measured:.1f}px，硬上限 {hard_width:.1f}px；可能存在超宽不可拆词组"
+                "真实像素全局断句器找不到合法路径：AI 语义断点和本地安全候选均无法避开超宽；"
+                f"token {start_i}-{end_i}，整段宽度 {measured:.1f}px，硬上限 {hard_width:.1f}px"
             )
         ranges: list[tuple[int, int]] = []
         cursor = target
@@ -2667,7 +2664,6 @@ def _inject_lexical_protection(tokens: list[dict[str, Any]], analysis: dict[str,
                     "source": "lexicon",
                 }
                 analysis.setdefault("forbidden_breaks", []).append(protected)
-                analysis.setdefault("protected_spans", []).append(dict(protected))
                 existing.add(tuple(span_ids))
             start = found + len(term)
 

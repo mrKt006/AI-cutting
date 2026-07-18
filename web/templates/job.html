@@ -41,6 +41,9 @@
             {% elif job.status == "cancelling" %}
             <button class="secondary-action small" type="button" disabled>等待当前步骤</button>
             {% endif %}
+            {% if job.status not in ["queued", "running", "pausing", "cancelling"] %}
+            <form method="post" action="/jobs/{{ job.id }}/delete" onsubmit="return window.confirm('永久删除这条任务及全部生成文件？此操作无法撤销。')"><button class="danger-button small" type="submit">删除任务</button></form>
+            {% endif %}
           </div>
         </div>
       </div>

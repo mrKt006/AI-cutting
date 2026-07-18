@@ -18,10 +18,14 @@ sys.path.insert(0, str(ROOT))
 from web.app import (  # noqa: E402
     _aggregate_job_usage,
     _build_job_zip,
+    _delete_job_directory,
+    _editor_analysis_fingerprint,
     _feedback_snapshot_hash,
     _inspect_uploaded_video,
     _item_usage,
     _prewarm_job_editor_assets,
+    _project_has_user_sentence_edits,
+    _load_editor_segments,
     _write_training_feedback,
     app,
     recover_interrupted_jobs,
@@ -359,6 +363,50 @@ def main() -> int:
             print("Multi-video transcript mapping check failed.")
             return 1
 
+        delete_job_dir = temporary_jobs / "delete-test"
+        delete_job_dir.mkdir(parents=True)
+        (delete_job_dir / "job.json").write_text(
+            json.dumps(
+                {"id": "delete-test", "status": "done", "params": {"title": "待删除任务"}},
+                ensure_ascii=False,
+            ),
+            encoding="utf-8",
+        )
+        (delete_job_dir / "generated.mp4").write_bytes(b"generated-output")
+        with patch("web.app.JOBS_DIR", temporary_jobs):
+            delete_list_response = client.get("/jobs")
+            delete_detail_response = client.get("/jobs/delete-test")
+            delete_response = client.post("/jobs/delete-test/delete", follow_redirects=False)
+        if (
+            delete_list_response.status_code != 200
+            or "永久删除这条任务及全部生成文件" not in delete_list_response.text
+            or delete_detail_response.status_code != 200
+            or "删除任务" not in delete_detail_response.text
+            or delete_response.status_code != 303
+            or delete_response.headers.get("location") != "/jobs"
+            or delete_job_dir.exists()
+        ):
+            print("Permanent job deletion check failed.")
+            return 1
+
+        active_delete_dir = temporary_jobs / "active-delete-test"
+        active_delete_dir.mkdir(parents=True)
+        (active_delete_dir / "job.json").write_text(
+            json.dumps({"id": "active-delete-test", "status": "running", "params": {"title": "处理中任务"}}, ensure_ascii=False),
+            encoding="utf-8",
+        )
+        with patch("web.app.JOBS_DIR", temporary_jobs):
+            active_delete_response = client.post("/jobs/active-delete-test/delete", follow_redirects=False)
+            try:
+                _delete_job_directory("../outside")
+            except Exception as exc:
+                unsafe_path_status = getattr(exc, "status_code", None)
+            else:
+                unsafe_path_status = None
+        if active_delete_response.status_code != 409 or not active_delete_dir.exists() or unsafe_path_status != 404:
+            print("Permanent job deletion safety check failed.")
+            return 1
+
         pause_job_dir = temporary_jobs / "pause-test"
         pause_job_dir.mkdir(parents=True)
         pause_job = {
@@ -514,6 +562,35 @@ def main() -> int:
             _prewarm_job_editor_assets("review-test")
         if ensure_assets.call_count != 1:
             print("Editor proxy prewarm check failed.")
+            return 1
+
+        editor_source_dir = temporary_jobs / "editor-source-test"
+        checkpoint_dir = editor_source_dir / "work" / "001" / "checkpoints"
+        checkpoint_dir.mkdir(parents=True)
+        (checkpoint_dir / "subtitle_layout.json").write_text(
+            json.dumps({"segments": [{"start": 0.0, "end": 1.0, "text": "AI最终断句", "tokens": []}]}, ensure_ascii=False),
+            encoding="utf-8",
+        )
+        (checkpoint_dir.parent / "volcengine_segments.json").write_text(
+            json.dumps([{"start": 0.0, "end": 1.0, "text": "ASR原始分段", "tokens": []}], ensure_ascii=False),
+            encoding="utf-8",
+        )
+        editor_segments = _load_editor_segments(editor_source_dir, {"id": "001", "output_dir": str(editor_source_dir / "output")})
+        stale_analysis = {"status": "failed", "pipeline_version": "holistic-markup-v1", "captions": []}
+        current_analysis = {
+            "status": "ok",
+            "pipeline_version": "holistic-markup-v1",
+            "prompt_version": "new",
+            "captions": [{"token_ids": ["t1"], "display_text": "正确字幕"}],
+        }
+        if (
+            not editor_segments
+            or editor_segments[0]["text"] != "AI最终断句"
+            or _editor_analysis_fingerprint(stale_analysis) == _editor_analysis_fingerprint(current_analysis)
+            or _project_has_user_sentence_edits({"sentences": [{"edited": False, "enabled": True}]})
+            or not _project_has_user_sentence_edits({"sentences": [{"edited": True, "enabled": True}]})
+        ):
+            print("Editor AI-result synchronization check failed.")
             return 1
 
         recover_jobs = Path(tmp) / "recover-jobs"
