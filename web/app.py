@@ -42,12 +42,12 @@ from style_presets import (  # noqa: E402
     subtitle_to_ass_style,
 )
 from subtitle_layout import build_layout_capacity, analysis_break_sets, segment_tokens, text_overflows, tokens_from_text, wrap_title_text  # noqa: E402
+from anchored_edit_plan import ANCHORED_EDIT_PROMPT, build_anchored_request  # noqa: E402
 from llm_analysis import (  # noqa: E402
-    HOLISTIC_PROMPT,
     PROMPT_VERSION,
     analyze_transcript,
     apply_high_confidence_corrections,
-    build_markup_request,
+    build_holistic_request,
 )
 from build_evaluation_report import build_report  # noqa: E402
 from main import _ai_removal_segments, _build_automatic_quality_gate  # noqa: E402
@@ -365,18 +365,19 @@ def ai_lab_page(request: Request, job_id: str = "", item: str = "001") -> HTMLRe
 @app.get("/api/ai-lab/context")
 def api_ai_lab_context(job_id: str, item: str = "001") -> dict[str, Any]:
     source = _load_ai_lab_source(job_id, item)
-    request_input, _ = build_markup_request(
+    physical_request, validation_tokens = build_holistic_request(
         source["tokens"],
         layout=source["capacity"],
         style=source["subtitle_style"],
         width=source["width"],
         height=source["height"],
     )
+    request_input = build_anchored_request(physical_request, validation_tokens)
     settings = _load_settings()
     return {
         "ok": True,
         "source": source["public"],
-        "prompt": HOLISTIC_PROMPT,
+        "prompt": ANCHORED_EDIT_PROMPT,
         "prompt_version": PROMPT_VERSION,
         "request_input": request_input,
         "model": str(settings.get("llm_model") or ""),

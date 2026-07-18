@@ -14,11 +14,18 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
+from anchored_edit_plan import (
+    ANCHORED_EDIT_PROMPT,
+    ANCHORED_PLAN_VERSION,
+    anchored_user_content,
+    build_anchored_request,
+    normalize_anchored_plan,
+)
 from safe_json import loads_json
 from subtitle_layout import build_layout_context, measure_text
 
 
-PROMPT_VERSION = "2026-07-19-source-anchored-markup-repair-v36"
+PROMPT_VERSION = "2026-07-19-anchored-edit-plan-experiment-v3"
 SEMANTIC_SCHEMA_VERSION = "semantic-index-ranges-v1"
 SCHEMA_VERSION = "ai-cutting-decisions-v1"
 
@@ -274,10 +281,11 @@ def analyze_transcript(
     endpoint = base_url.rstrip("/")
     if not endpoint.endswith("/chat/completions"):
         endpoint += "/chat/completions"
-    request_input, validation_tokens = build_markup_request(
+    physical_request, validation_tokens = build_holistic_request(
         tokens, layout=layout, style=style, width=width, height=height
     )
-    effective_prompt = (prompt_override or HOLISTIC_PROMPT).strip()
+    request_input = build_anchored_request(physical_request, validation_tokens)
+    effective_prompt = (prompt_override or ANCHORED_EDIT_PROMPT).strip()
     prompt_fingerprint = hashlib.sha256(effective_prompt.encode("utf-8")).hexdigest()[:16]
     cache_key = _cache_key(f"{PROMPT_VERSION}:{prompt_fingerprint}", model, request_input)
     cached = None if prompt_override else _read_cache(cache_dir, cache_key)
@@ -321,7 +329,7 @@ def _request_holistic_analysis(
 ) -> dict[str, Any]:
     base_messages = [
         {"role": "system", "content": system_prompt},
-        {"role": "user", "content": _markup_user_content(request_input)},
+        {"role": "user", "content": anchored_user_content(request_input)},
     ]
     messages = list(base_messages)
     retry_errors: list[str] = []
@@ -332,7 +340,7 @@ def _request_holistic_analysis(
     for attempt in range(1, max_attempts + 1):
         model_key = str(model).strip().casefold()
         is_v4 = model_key in {"deepseek-v4-flash", "deepseek-v4-pro"}
-        completion_limit = 12288 if is_v4 else 8192
+        completion_limit = 16384 if is_v4 else 8192
         payload = {
             "model": model,
             "max_tokens": completion_limit,
@@ -345,7 +353,7 @@ def _request_holistic_analysis(
             # can consume tens of thousands of reasoning tokens before emitting
             # a final answer, turning a one-minute edit into a 10+ minute wait.
             payload["thinking"] = {"type": "enabled"}
-            payload["reasoning_effort"] = "high"
+            payload["reasoning_effort"] = "medium"
         else:
             payload["temperature"] = 0
         started = time.perf_counter()
@@ -371,9 +379,18 @@ def _request_holistic_analysis(
                         f"DeepSeek 输出达到 {completion_limit} token 上限，最终标注文案尚未生成完整"
                     )
                 raise ValueError("DeepSeek 返回了空标注文案")
-            if raw_response.lstrip().startswith("{"):
-                # Compatibility for old cached tests and manually retained prompts.
+            if raw_response.lstrip().startswith("{") or raw_response.lstrip().startswith("```"):
                 parsed = _parse_json_content(raw_response)
+                if parsed.get("version") == ANCHORED_PLAN_VERSION:
+                    parsed = normalize_anchored_plan(parsed, source_tokens)
+                    allow_local_pixel_repair = False
+                    pipeline_version = "holistic-anchored-edit-plan-v1"
+                    semantic_schema_version = ANCHORED_PLAN_VERSION
+                else:
+                    # Read-only compatibility for retained prompt experiments.
+                    allow_local_pixel_repair = True
+                    pipeline_version = "holistic-transcript-v1"
+                    semantic_schema_version = "holistic-caption-ends-v3"
                 result = _materialize_holistic_index_result(
                     parsed,
                     source_tokens,
@@ -381,20 +398,10 @@ def _request_holistic_analysis(
                     style=style,
                     width=width,
                     height=height,
+                    allow_local_pixel_repair=allow_local_pixel_repair,
                 )
-                pipeline_version = "holistic-transcript-v1"
-                semantic_schema_version = "holistic-caption-ends-v3"
             else:
-                result = _materialize_holistic_markup_result(
-                    raw_response,
-                    source_tokens,
-                    request_input["layout"],
-                    style=style,
-                    width=width,
-                    height=height,
-                )
-                pipeline_version = "holistic-markup-v1"
-                semantic_schema_version = "holistic-markup-v1"
+                raise ValueError("DeepSeek 必须返回 anchored-edit-plan-v1 JSON，不得返回完整改写文案")
             trace_result = {**result, "raw_response": raw_response, "latency_ms": round((time.perf_counter() - started) * 1000), "attempt_count": attempt, "retry_errors": list(retry_errors), "usage": usage}
             traces.append(_decision_trace("holistic_transcript", source_tokens, trace_result, endpoint, model, request_input["layout"]))
             result.update({
@@ -436,10 +443,10 @@ def _request_holistic_analysis(
                 messages = [
                     *base_messages,
                     {"role": "assistant", "content": raw_response or "{}"},
-                    {"role": "user", "content": "上次完整标注文案未通过本地严格校验：" + last_error + "。请从头重新返回覆盖全部原文的完整标注文案，不要解释，也不要只返回局部。"},
+                    {"role": "user", "content": "上次剪辑指令未通过确定性编译：" + last_error + "。请重新核对 token ID、source_text 和全部最终字幕边界，返回一份完整 anchored-edit-plan-v1 JSON，不要解释。"},
                 ]
     failed = _empty_analysis(last_error or "invalid_response")
-    failed.update({"pipeline_version": "holistic-markup-v1", "prompt_version": PROMPT_VERSION, "usage": total_usage, "api_calls": max_attempts, "attempt_count": max_attempts, "retry_errors": retry_errors, "decision_traces": traces})
+    failed.update({"pipeline_version": "holistic-anchored-edit-plan-v1", "prompt_version": PROMPT_VERSION, "usage": total_usage, "api_calls": max_attempts, "attempt_count": max_attempts, "retry_errors": retry_errors, "decision_traces": traces})
     if include_debug:
         failed.update({
             "debug_request": request_input,
@@ -1143,6 +1150,7 @@ def _materialize_holistic_index_result(
     style: dict[str, Any] | None,
     width: int | None,
     height: int | None,
+    allow_local_pixel_repair: bool = True,
 ) -> dict[str, Any]:
     """Validate index-only AI decisions and rebuild every caption locally."""
     if not tokens:
@@ -1340,7 +1348,13 @@ def _materialize_holistic_index_result(
         right_id = str(right.get("id") or "")
         if re.sub(r"-c\d+$", "", left_id) == re.sub(r"-c\d+$", "", right_id) and "-c" in left_id:
             return False
-        if left_text[-1:].isascii() and right_text[:1].isascii() and left_text[-1:].isalnum() and right_text[:1].isalnum():
+        if (
+            left_text[-1:].isascii()
+            and right_text[:1].isascii()
+            and left_text[-1:].isalnum()
+            and right_text[:1].isalnum()
+            and left_text.casefold() != right_text.casefold()
+        ):
             return False
         return True
 
@@ -1463,7 +1477,7 @@ def _materialize_holistic_index_result(
         )
         ranges = solve_split_path(start_i, end_i, [*ai_candidate_ends, end_i])
         repair_source = "deepseek_allowed_breaks"
-        if not ranges:
+        if not ranges and allow_local_pixel_repair:
             local_candidate_ends = [
                 after_i
                 for after_i in range(start_i, end_i)
@@ -1474,7 +1488,11 @@ def _materialize_holistic_index_result(
         if not ranges:
             raise ValueError(
                 f"captions[{model_caption_index}]={model_width:.1f}px>{hard_width:.1f}px，"
-                "AI 与已验证本地像素边界均无法生成合法拆分路径"
+                + (
+                    "AI 与已验证本地像素边界均无法生成合法拆分路径"
+                    if allow_local_pixel_repair
+                    else "AI 最终断句超过真实像素硬上限；本地编译器不会新增或移动语义断点"
+                )
             )
         for split_row in ranges:
             split_row["confidence"] = row["confidence"]

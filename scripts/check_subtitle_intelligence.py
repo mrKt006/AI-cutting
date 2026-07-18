@@ -14,6 +14,7 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "src"))
 
 from llm_analysis import _analysis_validation, _materialize_holistic_index_result, _materialize_holistic_markup_result, _materialize_semantic_ranges, _validate_deletion_survival, analyze_transcript, apply_high_confidence_corrections, build_markup_request  # noqa: E402
+from anchored_edit_plan import ANCHORED_PLAN_VERSION, normalize_anchored_plan  # noqa: E402
 from ai_layout import layout_tokens_with_ai  # noqa: E402
 from subtitle_layout import analysis_break_sets, build_layout_capacity, build_layout_context, measure_text, segment_tokens, tokens_from_text, wrap_title_text  # noqa: E402
 from volc_asr import convert_utterances  # noqa: E402
@@ -343,6 +344,25 @@ def main() -> int:
     )
     assert local_wrap_result["layout_decision"]["status"] == "validated_local"
     assert local_wrap_result["validation"]["validated_local_repairs"]
+    try:
+        _materialize_holistic_index_result(
+            {
+                "corrections": [],
+                "deletions": [],
+                "captions": [{"start_i": 0, "end_i": len(ai_break_tokens) - 1}],
+                "allowed_breaks": [],
+            },
+            ai_break_tokens,
+            ai_break_capacity,
+            style=ai_break_style,
+            width=1080,
+            height=1920,
+            allow_local_pixel_repair=False,
+        )
+    except ValueError as exc:
+        assert "不会新增或移动语义断点" in str(exc)
+    else:
+        raise AssertionError("Anchored compiler silently invented a local caption boundary")
 
     tokens = tokens_from_text("自己研究Claude研究Codex然后生成视频", 0.0, 3.0, prefix="test")
     groups = segment_tokens(tokens, large_style, 1080, 1920)
@@ -375,18 +395,45 @@ def main() -> int:
     def llm_payload(content: dict) -> dict:
         return {"choices": [{"message": {"content": json.dumps(content, ensure_ascii=False)}}]}
 
+    def anchored_operation(token_rows: list[dict], start_i: int, end_i: int, **values) -> dict:
+        source = "".join(str(token.get("text") or "") for token in token_rows)
+        starts = []
+        cursor = 0
+        for token in token_rows:
+            starts.append(cursor)
+            cursor += len(str(token.get("text") or ""))
+        start_char = starts[start_i]
+        end_char = starts[end_i] + len(str(token_rows[end_i].get("text") or ""))
+        return {
+            "start_token_id": token_rows[start_i]["id"],
+            "end_token_id": token_rows[end_i]["id"],
+            "source_text": source[start_char:end_char],
+            "left_context": source[max(0, start_char - 6) : start_char],
+            "right_context": source[end_char : end_char + 6],
+            **values,
+        }
+
+    def anchored_end(token_rows: list[dict], end_i: int) -> dict:
+        source = "".join(str(token.get("text") or "") for token in token_rows)
+        boundary = sum(len(str(token.get("text") or "")) for token in token_rows[: end_i + 1])
+        return {
+            "after_token_id": token_rows[end_i]["id"],
+            "left_context": source[max(0, boundary - 6) : boundary],
+            "right_context": source[boundary : boundary + 6],
+        }
+
     success_payload = llm_payload(
         {
-            "corrections": [{"start_i": 3, "end_i": 3, "replacement": "类", "confidence": 0.96, "reason": "同音词纠正"}],
-            "deletions": [{"start_i": 0, "end_i": 0, "type": "stutter", "confidence": 0.97, "reason": "重复起音"}],
-            "caption_ends": [len(correction_tokens) - 1],
-            "allowed_breaks": [],
+            "version": ANCHORED_PLAN_VERSION,
+            "corrections": [anchored_operation(correction_tokens, 3, 3, replacement="类", confidence=0.96, reason="同音词纠正")],
+            "deletions": [anchored_operation(correction_tokens, 0, 0, type="stutter", confidence=0.97, reason="重复起音")],
+            "caption_ends": [anchored_end(correction_tokens, len(correction_tokens) - 1)],
         }
     )
     with patch("urllib.request.urlopen", return_value=FakeResponse(success_payload)) as holistic_call:
         analyzed = analyze_transcript(correction_tokens, base_url="https://example.test/v1", model="test", api_key="secret")
         assert analyzed["status"] == "ok"
-        assert analyzed["pipeline_version"] == "holistic-transcript-v1"
+        assert analyzed["pipeline_version"] == "holistic-anchored-edit-plan-v1"
         assert analyzed["api_calls"] == 1
         assert holistic_call.call_count == 1
         assert analyzed["delete_ranges"][0]["type"] == "stutter"
@@ -402,6 +449,29 @@ def main() -> int:
         assert trace["attempt_count"] == 1
         assert trace["retry_errors"] == []
         assert "secret" not in json.dumps(trace)
+
+    anchored_success_plan = json.loads(success_payload["choices"][0]["message"]["content"])
+    normalized_success = normalize_anchored_plan(anchored_success_plan, correction_tokens)
+    assert normalized_success["deletions"][0]["source_text"] == "分"
+    assert normalized_success["deletions"][0]["start_i"] == 0
+    bad_anchor_plan = json.loads(json.dumps(anchored_success_plan, ensure_ascii=False))
+    bad_anchor_plan["deletions"][0]["source_text"] = "为"
+    try:
+        normalize_anchored_plan(bad_anchor_plan, correction_tokens)
+    except ValueError as exc:
+        assert "source_text" in str(exc)
+    else:
+        raise AssertionError("Anchored compiler accepted mismatched source_text")
+    duplicate_anchor_tokens = tokens_from_text("每天每天几十个", 0.0, 1.0, prefix="anchored-repeat")
+    duplicate_plan = {
+        "version": ANCHORED_PLAN_VERSION,
+        "corrections": [],
+        "deletions": [anchored_operation(duplicate_anchor_tokens, 0, 1, type="exact_repeat", confidence=0.99, reason="保留后一遍")],
+        "caption_ends": [duplicate_anchor_tokens[-1]["id"]],
+    }
+    normalized_duplicate = normalize_anchored_plan(duplicate_plan, duplicate_anchor_tokens)
+    assert normalized_duplicate["deletions"][0]["start_i"] == 0
+    assert normalized_duplicate["deletions"][0]["end_i"] == 1
 
     # DeepSeek chooses only semantic ends. The backend constructs all starts,
     # closes ranges around deletions, and therefore cannot orphan one token.
@@ -644,10 +714,13 @@ def main() -> int:
     else:
         raise AssertionError("Incomplete markup transcript was accepted")
 
-    markup_payload = {
-        "choices": [{"message": {"content": "/这是/[-一个-]/一个示范文案[货客=>获客]/系统/"}}]
-    }
-    with patch("urllib.request.urlopen", return_value=FakeResponse(markup_payload)):
+    anchored_markup_payload = llm_payload({
+        "version": ANCHORED_PLAN_VERSION,
+        "corrections": [],
+        "deletions": [],
+        "caption_ends": [anchored_end(markup_tokens, 1), anchored_end(markup_tokens, len(markup_tokens) - 1)],
+    })
+    with patch("urllib.request.urlopen", return_value=FakeResponse(anchored_markup_payload)):
         markup_analysis = analyze_transcript(
             markup_tokens,
             base_url="https://example.test/v1",
@@ -659,8 +732,8 @@ def main() -> int:
             height=1920,
         )
     assert markup_analysis["status"] == "ok"
-    assert markup_analysis["pipeline_version"] == "holistic-markup-v1"
-    assert markup_analysis["validation"]["source_projection_exact"] is True
+    assert markup_analysis["pipeline_version"] == "holistic-anchored-edit-plan-v1"
+    assert markup_analysis["validation"]["caption_text_source"] == "local_token_reconstruction"
     invalid_payload = llm_payload({"corrections": [], "deletions": [], "captions": []})
     with patch(
         "urllib.request.urlopen",
@@ -687,13 +760,13 @@ def main() -> int:
 
     holistic_target_tokens = tokens_from_text("你的工厂你的服务告诉AI", 0.0, 2.0, prefix="holistic-target")
     target_payload = llm_payload({
+        "version": ANCHORED_PLAN_VERSION,
         "corrections": [],
         "deletions": [],
-        "captions": [
-            {"start_i": 0, "end_i": 3},
-            {"start_i": 4, "end_i": len(holistic_target_tokens) - 1},
+        "caption_ends": [
+            anchored_end(holistic_target_tokens, 3),
+            anchored_end(holistic_target_tokens, len(holistic_target_tokens) - 1),
         ],
-        "allowed_breaks": [3],
     })
     with patch("urllib.request.urlopen", return_value=FakeResponse(target_payload)) as target_call:
         target_analysis = analyze_transcript(
@@ -712,16 +785,12 @@ def main() -> int:
     assert [caption["text"] for caption in target_analysis["captions"]] == ["你的工厂", "你的服务告诉AI"]
     target_request = target_call.call_args.args[0]
     target_request_body = json.loads(target_request.data.decode("utf-8"))
-    assert "[-删除原文-]" in target_request_body["messages"][0]["content"]
+    assert "start_token_id" in target_request_body["messages"][0]["content"]
     target_request_input = target_request_body["messages"][1]["content"]
-    assert "你的工厂你的服务告诉AI" in target_request_input
-    assert "排版参考容量" in target_request_input
-    assert "真实字体全局选择" in target_request_input
-    assert "完整口播（只出现一次）" in target_request_input
-    assert "[0.4s]" in target_request_input
-    assert "去掉这些标记后的文字" in target_request_input
-    assert target_request_input.count("你的工厂你的服务告诉AI") == 1
-    assert "hard_end_i" not in target_request_input
+    assert '"version":"anchored-edit-plan-v1"' in target_request_input
+    assert '"token_tape"' in target_request_input
+    assert '"u"' in target_request_input
+    assert "holistic-target-w0001" in target_request_input
     assert "response_format" not in target_request_body
 
     with patch("urllib.request.urlopen", return_value=FakeResponse(target_payload)) as flash_call:
@@ -739,8 +808,8 @@ def main() -> int:
     flash_request = flash_call.call_args.args[0]
     flash_request_body = json.loads(flash_request.data.decode("utf-8"))
     assert flash_request_body["thinking"] == {"type": "enabled"}
-    assert flash_request_body["reasoning_effort"] == "high"
-    assert flash_request_body["max_tokens"] == 12288
+    assert flash_request_body["reasoning_effort"] == "medium"
+    assert flash_request_body["max_tokens"] == 16384
     assert "temperature" not in flash_request_body
 
     with patch("urllib.request.urlopen", return_value=FakeResponse(target_payload)) as pro_call:
@@ -758,8 +827,8 @@ def main() -> int:
     pro_request = pro_call.call_args.args[0]
     pro_request_body = json.loads(pro_request.data.decode("utf-8"))
     assert pro_request_body["thinking"] == {"type": "enabled"}
-    assert pro_request_body["reasoning_effort"] == "high"
-    assert pro_request_body["max_tokens"] == 12288
+    assert pro_request_body["reasoning_effort"] == "medium"
+    assert pro_request_body["max_tokens"] == 16384
     assert "temperature" not in pro_request_body
 
     length_payload = {
