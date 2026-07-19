@@ -5,6 +5,19 @@ from typing import Any
 
 ANCHORED_PLAN_VERSION = "anchored-edit-plan-v1"
 
+CAPTION_ONLY_PROMPT = """你是中文口播视频的字幕断句规划器。输入已经完成纠错、删词复核和安全编译，只能决定字幕断点。
+
+只返回严格 JSON：
+{"version":"anchored-edit-plan-v1","corrections":[],"deletions":[],"caption_ends":["字幕末尾token_id","最后一个token_id"]}
+
+规则：
+1. corrections 和 deletions 必须为空；不得再次纠错、删除、补写或改写。
+2. caption_ends 必须严格按 token 时间递增并包含最后一个 token。
+3. 每条字幕语义自然、可以独立朗读，不拆词、专名、数字单位、英文词、定语与中心词、动词与必要宾语。
+4. token_tape 的 u 是真实字体宽度单位。每条字幕尽量不超过 recommended_max_units，绝不能超过 absolute_max_units。
+5. p 是真实停顿毫秒，只是断句证据，不是强制段界。输出前检查完整覆盖和硬宽度。
+"""
+
 
 ANCHORED_EDIT_PROMPT = """你是中文口播视频的自动剪辑导演。一次阅读完整 ASR token 时间带，输出最终剪辑指令。
 

@@ -42,14 +42,22 @@ from style_presets import (  # noqa: E402
     subtitle_to_ass_style,
 )
 from subtitle_layout import build_layout_capacity, analysis_break_sets, segment_tokens, text_overflows, tokens_from_text, wrap_title_text  # noqa: E402
-from anchored_edit_plan import ANCHORED_EDIT_PROMPT, build_anchored_request  # noqa: E402
+from anchored_edit_plan import ANCHORED_EDIT_PROMPT, CAPTION_ONLY_PROMPT, build_anchored_request  # noqa: E402
 from llm_analysis import (  # noqa: E402
     PROMPT_VERSION,
     analyze_transcript,
     apply_high_confidence_corrections,
     build_holistic_request,
 )
+from semantic_edit import (  # noqa: E402
+    CANDIDATE_PROMPT,
+    PRO_REVIEW_PROMPT,
+    REVIEW_PROMPT,
+    SEMANTIC_PROMPT_VERSION,
+    build_semantic_source,
+)
 from build_evaluation_report import build_report  # noqa: E402
+from evaluate_semantic_gold import evaluate as evaluate_semantic_gold  # noqa: E402
 from main import _ai_removal_segments, _build_automatic_quality_gate  # noqa: E402
 from transcript_document import (  # noqa: E402
     ParsedTranscriptDocument,
@@ -328,6 +336,7 @@ def delete_job(job_id: str, archived: str = "") -> RedirectResponse:
 @app.get("/evaluation", response_class=HTMLResponse)
 def evaluation_page(request: Request) -> HTMLResponse:
     report = build_report(JOBS_DIR)
+    semantic_report = evaluate_semantic_gold(ROOT / "evaluation" / "gold", JOBS_DIR)
     eligible_samples = [sample for sample in report["samples"] if sample.get("eligible")]
     seen_fingerprints: set[str] = set()
     for sample in eligible_samples:
@@ -338,7 +347,7 @@ def evaluation_page(request: Request) -> HTMLResponse:
     return templates.TemplateResponse(
         request=request,
         name="evaluation.html",
-        context={"request": request, "report": report, "samples": eligible_samples},
+        context={"request": request, "report": report, "semantic_report": semantic_report, "samples": eligible_samples},
     )
 
 
@@ -357,7 +366,7 @@ def ai_lab_page(request: Request, job_id: str = "", item: str = "001") -> HTMLRe
             "samples": samples,
             "selected_job_id": selected_job_id,
             "selected_item_id": item,
-            "prompt_version": PROMPT_VERSION,
+            "prompt_version": SEMANTIC_PROMPT_VERSION,
         },
     )
 
@@ -377,11 +386,20 @@ def api_ai_lab_context(job_id: str, item: str = "001") -> dict[str, Any]:
     return {
         "ok": True,
         "source": source["public"],
-        "prompt": ANCHORED_EDIT_PROMPT,
-        "prompt_version": PROMPT_VERSION,
-        "request_input": request_input,
-        "model": str(settings.get("llm_model") or ""),
-        "configured": bool(settings.get("llm_base_url") and settings.get("llm_model") and settings.get("llm_api_key")),
+        "prompt": CANDIDATE_PROMPT,
+        "prompts": {
+            "candidate": CANDIDATE_PROMPT,
+            "review": REVIEW_PROMPT,
+            "pro_review": PRO_REVIEW_PROMPT,
+            "caption": CAPTION_ONLY_PROMPT,
+        },
+        "prompt_version": SEMANTIC_PROMPT_VERSION,
+        "request_input": {
+            "semantic": build_semantic_source(validation_tokens, list(settings.get("business_terms") or [])),
+            "caption_capacity": request_input.get("layout") or {},
+        },
+        "model": str(settings.get("llm_fast_model") or "deepseek-v4-flash"),
+        "configured": bool(settings.get("llm_base_url") and settings.get("llm_api_key")),
     }
 
 
@@ -390,26 +408,27 @@ async def api_ai_lab_run(request: Request) -> dict[str, Any]:
     payload = await _read_json_object(request, source="AI 字幕实验室")
     job_id = str(payload.get("job_id") or "").strip()
     item_id = str(payload.get("item_id") or "001").strip()
-    prompt = str(payload.get("prompt") or "").strip()
+    prompt_values = payload.get("prompts") if isinstance(payload.get("prompts"), dict) else {}
+    prompt = str(prompt_values.get("candidate") or payload.get("prompt") or "").strip()
     client_prompt_version = str(payload.get("prompt_version") or "").strip()
     if not prompt:
         raise HTTPException(status_code=400, detail="提示词不能为空")
     if len(prompt) > 40000:
         raise HTTPException(status_code=400, detail="提示词不能超过 40000 个字符")
-    if client_prompt_version != PROMPT_VERSION:
+    if client_prompt_version != SEMANTIC_PROMPT_VERSION:
         raise HTTPException(
             status_code=409,
             detail="AI 实验室页面版本已更新，请刷新页面后重新运行；旧提示词没有发送给 DeepSeek",
         )
     source = _load_ai_lab_source(job_id, item_id)
     settings = _load_settings()
-    if not (settings.get("llm_base_url") and settings.get("llm_model") and settings.get("llm_api_key")):
+    if not (settings.get("llm_base_url") and settings.get("llm_api_key")):
         raise HTTPException(status_code=400, detail="DeepSeek 尚未完整配置，请先到设置页填写接口地址、模型和 API Key")
     analysis = await asyncio.to_thread(
         analyze_transcript,
         source["tokens"],
         base_url=str(settings.get("llm_base_url") or ""),
-        model=str(settings.get("llm_model") or ""),
+        model=str(settings.get("llm_fast_model") or "deepseek-v4-flash"),
         api_key=str(settings.get("llm_api_key") or ""),
         timeout=float(settings.get("llm_timeout") or 120.0),
         cache_dir=None,
@@ -420,6 +439,14 @@ async def api_ai_lab_run(request: Request) -> dict[str, Any]:
         prompt_override=prompt,
         max_attempts=2,
         include_debug=True,
+        fast_model=str(settings.get("llm_fast_model") or "deepseek-v4-flash"),
+        reasoning_model=str(settings.get("llm_reasoning_model") or "deepseek-v4-pro"),
+        business_terms=list(settings.get("business_terms") or []),
+        semantic_prompts={
+            "candidate": prompt,
+            "review": str(prompt_values.get("review") or REVIEW_PROMPT),
+            "pro_review": str(prompt_values.get("pro_review") or PRO_REVIEW_PROMPT),
+        },
     )
     token_rows = source["tokens"]
     if analysis.get("status") == "ok":
@@ -478,6 +505,11 @@ async def api_ai_lab_run(request: Request) -> dict[str, Any]:
             "start": round(float(token_rows[start_i].get("start", 0)), 3),
             "end": round(float(token_rows[end_i].get("end", 0)), 3),
             "source_text": "".join(str(token.get("text") or "") for token in token_rows[start_i : end_i + 1]),
+            "audio_url": (
+                f"/api/ai-lab/audio-clip?job_id={quote(job_id)}&item={quote(item_id)}"
+                f"&start={max(0.0, float(token_rows[start_i].get('start', 0)) - 1.0):.3f}"
+                f"&end={float(token_rows[end_i].get('end', 0)) + 1.0:.3f}"
+            ),
         }
         if deletion:
             skipped = skipped_by_ids.get(token_ids)
@@ -491,6 +523,20 @@ async def api_ai_lab_run(request: Request) -> dict[str, Any]:
 
     corrections = [enrich_decision(row) for row in analysis.get("corrections") or []]
     deletions = [enrich_decision(row, deletion=True) for row in analysis.get("delete_ranges") or []]
+    semantic_decisions = analysis.get("semantic_decisions") if isinstance(analysis.get("semantic_decisions"), dict) else {}
+    semantic_operations = []
+    for status_key, rows in (
+        ("verified", semantic_decisions.get("verified_deletions") or []),
+        ("uncertain", semantic_decisions.get("uncertain_operations") or []),
+        ("rejected", semantic_decisions.get("rejected_operations") or []),
+    ):
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            operation = str(row.get("operation") or "deletion")
+            enriched = enrich_decision(row, deletion=operation == "deletion")
+            enriched["decision_status"] = status_key
+            semantic_operations.append(enriched)
     gate_errors = list(production_gate.get("blocking_reasons") or [])
     return {
         "ok": analysis.get("status") == "ok" and bool(production_gate.get("passed")),
@@ -502,13 +548,23 @@ async def api_ai_lab_run(request: Request) -> dict[str, Any]:
         "model": analysis.get("model") or str(settings.get("llm_model") or ""),
         "latency_ms": analysis.get("latency_ms", 0),
         "attempt_count": int(analysis.get("attempt_count") or 0),
+        "api_calls": int(analysis.get("api_calls") or 0),
+        "prompt_version": analysis.get("prompt_version") or SEMANTIC_PROMPT_VERSION,
         "retry_errors": list(analysis.get("retry_errors") or []),
         "usage": analysis.get("usage") or {},
+        "stage_traces": semantic_decisions.get("decision_traces", []),
         "request_input": analysis.get("debug_request") or {},
         "raw_response": analysis.get("raw_response") or "",
         "captions": captions,
         "corrections": corrections,
         "deletions": deletions,
+        "semantic_decisions": semantic_decisions,
+        "semantic_operations": semantic_operations,
+        "semantic_quality_status": analysis.get("semantic_quality_status", "blocked"),
+        "uncertain_operations": semantic_decisions.get("uncertain_operations", []),
+        "rejected_operations": semantic_decisions.get("rejected_operations", []),
+        "reviews": semantic_decisions.get("reviews", []),
+        "models": analysis.get("models", {}),
         "validation": validation,
         "layout_decision": analysis.get("layout_decision") or {},
         "production_gate": production_gate,
@@ -534,11 +590,18 @@ def settings_page(request: Request) -> HTMLResponse:
 async def save_settings(
     volc_app_id: str = Form(""),
     volc_access_token: str = Form(""),
+    volc_asr_mode: str = Form("bigmodel_flash"),
+    volc_resource_id: str = Form("volc.bigasr.auc_turbo"),
+    volc_boosting_table_id: str = Form(""),
+    volc_boosting_table_name: str = Form(""),
+    business_terms: str = Form(""),
     subtitle_delay: float = Form(-0.12),
     detect_disfluency: str | None = Form(None),
     llm_enabled: str | None = Form(None),
     llm_base_url: str = Form(""),
     llm_model: str = Form(""),
+    llm_fast_model: str = Form(""),
+    llm_reasoning_model: str = Form(""),
     llm_api_key: str = Form(""),
 ) -> RedirectResponse:
     existing = _load_settings()
@@ -548,11 +611,18 @@ async def save_settings(
         {
             "volc_app_id": volc_app_id.strip(),
             "volc_access_token": token,
+            "volc_asr_mode": volc_asr_mode if volc_asr_mode in {"bigmodel_flash", "legacy_subtitle"} else "bigmodel_flash",
+            "volc_resource_id": volc_resource_id.strip() or "volc.bigasr.auc_turbo",
+            "volc_boosting_table_id": volc_boosting_table_id.strip(),
+            "volc_boosting_table_name": volc_boosting_table_name.strip(),
+            "business_terms": _normalize_business_terms(business_terms),
             "subtitle_delay": subtitle_delay,
             "detect_disfluency": bool(detect_disfluency),
             "llm_enabled": bool(llm_enabled),
             "llm_base_url": llm_base_url.strip(),
             "llm_model": llm_model.strip(),
+            "llm_fast_model": llm_fast_model.strip() or llm_model.strip() or "deepseek-v4-flash",
+            "llm_reasoning_model": llm_reasoning_model.strip() or "deepseek-v4-pro",
             "llm_api_key": llm_key,
         }
     )
@@ -566,7 +636,7 @@ async def api_test_llm() -> dict[str, Any]:
         analyze_transcript,
         [{"id": "test-1", "text": "测试"}],
         base_url=str(settings.get("llm_base_url") or ""),
-        model=str(settings.get("llm_model") or ""),
+        model=str(settings.get("llm_fast_model") or settings.get("llm_model") or ""),
         api_key=str(settings.get("llm_api_key") or ""),
         timeout=20.0,
     )
@@ -1014,6 +1084,13 @@ async def create_job(
         "llm_enabled": bool(settings.get("llm_enabled", False)),
         "llm_base_url": str(settings.get("llm_base_url") or ""),
         "llm_model": str(settings.get("llm_model") or ""),
+        "llm_fast_model": str(settings.get("llm_fast_model") or "deepseek-v4-flash"),
+        "llm_reasoning_model": str(settings.get("llm_reasoning_model") or "deepseek-v4-pro"),
+        "volc_asr_mode": str(settings.get("volc_asr_mode") or "bigmodel_flash"),
+        "volc_resource_id": str(settings.get("volc_resource_id") or "volc.bigasr.auc_turbo"),
+        "volc_boosting_table_id": str(settings.get("volc_boosting_table_id") or ""),
+        "volc_boosting_table_name": str(settings.get("volc_boosting_table_name") or ""),
+        "business_terms": list(settings.get("business_terms") or []),
         "export_subtitles": bool(export_subtitles),
         "export_asr_json": bool(export_asr_json),
         "export_report": bool(export_report),
@@ -1412,7 +1489,7 @@ async def api_reanalyze_subtitles(job_id: str, request: Request, item: str = "00
             analyze_transcript,
             tokens,
             base_url=str(settings.get("llm_base_url") or ""),
-            model=str(settings.get("llm_model") or ""),
+            model=str(settings.get("llm_fast_model") or "deepseek-v4-flash"),
             api_key=str(settings.get("llm_api_key") or ""),
             timeout=120.0,
             cache_dir=LLM_CACHE_DIR,
@@ -1420,6 +1497,9 @@ async def api_reanalyze_subtitles(job_id: str, request: Request, item: str = "00
             style=subtitle_style,
             width=width,
             height=height,
+            fast_model=str(settings.get("llm_fast_model") or "deepseek-v4-flash"),
+            reasoning_model=str(settings.get("llm_reasoning_model") or "deepseek-v4-pro"),
+            business_terms=list(settings.get("business_terms") or []),
         )
         if analysis.get("status") != "ok":
             previous = project.get("analysis") if isinstance(project.get("analysis"), dict) else {}
@@ -1471,7 +1551,7 @@ async def api_reflow_subtitles(job_id: str, request: Request, item: str = "001")
                 analyze_transcript,
                 tokens,
                 base_url=str(settings.get("llm_base_url") or ""),
-                model=str(settings.get("llm_model") or ""),
+                model=str(settings.get("llm_fast_model") or "deepseek-v4-flash"),
                 api_key=str(settings.get("llm_api_key") or ""),
                 timeout=float(settings.get("llm_timeout") or 120.0),
                 cache_dir=LLM_CACHE_DIR,
@@ -1479,6 +1559,9 @@ async def api_reflow_subtitles(job_id: str, request: Request, item: str = "001")
                 style=subtitle_style,
                 width=width,
                 height=height,
+                fast_model=str(settings.get("llm_fast_model") or "deepseek-v4-flash"),
+                reasoning_model=str(settings.get("llm_reasoning_model") or "deepseek-v4-pro"),
+                business_terms=list(settings.get("business_terms") or []),
             )
             if analysis.get("status") != "ok":
                 raise HTTPException(status_code=422, detail=f"完整文案断句失败：{analysis.get('reason') or 'unknown'}")
@@ -1579,6 +1662,47 @@ def download(job_id: str, name: str) -> FileResponse:
     if name not in files:
         raise HTTPException(status_code=404, detail="File not found")
     return FileResponse(files[name]["path"], filename=files[name]["download_name"])
+
+
+@app.get("/jobs/{job_id}/source-media/{item_id}")
+def source_media(job_id: str, item_id: str) -> FileResponse:
+    job = _read_job(job_id)
+    item = next(
+        (row for row in job.get("params", {}).get("items", []) if str(row.get("id") or "001") == item_id),
+        None,
+    )
+    if item is None:
+        raise HTTPException(status_code=404, detail="任务中没有这个视频")
+    job_dir = _job_path(job_id).resolve()
+    input_dir = (job_dir / "input").resolve()
+    source = Path(str(item.get("video") or "")).resolve()
+    if not str(source).startswith(str(input_dir)) or not source.is_file():
+        raise HTTPException(status_code=404, detail="Source media not found")
+    if source.suffix.lower() not in {".mp4", ".mov", ".m4v"}:
+        raise HTTPException(status_code=404, detail="Source media not found")
+    return FileResponse(source)
+
+
+@app.get("/api/ai-lab/audio-clip")
+def ai_lab_audio_clip(job_id: str, item: str = "001", start: float = 0.0, end: float = 0.0) -> FileResponse:
+    source = _load_ai_lab_source(job_id, item)
+    source_video = source.get("source_video")
+    if not isinstance(source_video, Path) or not source_video.is_file():
+        raise HTTPException(status_code=404, detail="找不到原始视频")
+    clip_start = max(0.0, float(start))
+    clip_end = min(float(source["public"].get("duration") or 0.0), float(end))
+    if clip_end <= clip_start or clip_end - clip_start > 10.0:
+        raise HTTPException(status_code=400, detail="音频片段必须在 0–10 秒之间")
+    signature = hashlib.sha256(f"{source_video}:{clip_start:.3f}:{clip_end:.3f}".encode("utf-8")).hexdigest()[:16]
+    output_dir = _job_path(job_id) / "work" / "ai_lab_audio" / (_safe_path_segment(item) or "001")
+    output_dir.mkdir(parents=True, exist_ok=True)
+    output = output_dir / f"clip-{signature}.m4a"
+    if not output.is_file():
+        ffmpeg_run([
+            "ffmpeg", "-y", "-ss", f"{clip_start:.3f}", "-to", f"{clip_end:.3f}",
+            "-i", str(source_video), "-vn", "-c:a", "aac", "-b:a", "128k", str(output),
+        ])
+    return FileResponse(output, media_type="audio/mp4")
 
 
 @app.get("/jobs/{job_id}/editor-media/{name:path}")
@@ -1703,7 +1827,15 @@ def _run_job(job_id: str) -> None:
                 params.get("auto_edit_mode") or "standard",
                 "--output-profile",
                 params.get("output_profile") or "legacy",
+                "--volc-asr-mode",
+                params.get("volc_asr_mode") or "bigmodel_flash",
+                "--volc-resource-id",
+                params.get("volc_resource_id") or "volc.bigasr.auc_turbo",
             ]
+            if params.get("volc_boosting_table_id"):
+                cmd.extend(["--volc-boosting-table-id", params["volc_boosting_table_id"]])
+            elif params.get("volc_boosting_table_name"):
+                cmd.extend(["--volc-boosting-table-name", params["volc_boosting_table_name"]])
             if item.get("transcript_path"):
                 cmd.extend(["--script", item["transcript_path"]])
             if params["detect_disfluency"]:
@@ -1716,6 +1848,12 @@ def _run_job(job_id: str) -> None:
                         params.get("llm_base_url") or "",
                         "--llm-model",
                         params.get("llm_model") or "",
+                        "--llm-fast-model",
+                        params.get("llm_fast_model") or "deepseek-v4-flash",
+                        "--llm-reasoning-model",
+                        params.get("llm_reasoning_model") or "deepseek-v4-pro",
+                        "--business-terms",
+                        "\n".join(params.get("business_terms") or []),
                     ]
                 )
             if params.get("export_subtitles"):
@@ -1749,6 +1887,30 @@ def _run_job(job_id: str) -> None:
                 item["error"] = _short_process_error(proc, secrets)
                 _set_job_items(job_dir, items)
                 raise RuntimeError(f"{item['title']} 处理失败: {item['error']}")
+            analysis_path = job_dir / "work" / item["id"] / "transcript_analysis.json"
+            asr_path = job_dir / "work" / item["id"] / "volcengine_response.json"
+            try:
+                completed_analysis = read_json_file(analysis_path) if analysis_path.exists() else {}
+            except RuntimeError:
+                completed_analysis = {}
+            try:
+                completed_asr = read_json_file(asr_path) if asr_path.exists() else {}
+            except RuntimeError:
+                completed_asr = {}
+            item["semantic_quality_status"] = str(
+                completed_analysis.get("semantic_quality_status")
+                or (completed_analysis.get("quality_gate") or {}).get("status")
+                or "unknown"
+            )
+            item["semantic_progress"] = {
+                "stage": "completed",
+                "candidate_count": len(completed_analysis.get("deletion_candidates") or []),
+                "verified_deletions": len(completed_analysis.get("applied_delete_ranges") or []),
+                "uncertain_count": int(completed_analysis.get("uncertain_operation_count") or 0),
+            }
+            item["uncertain_operation_count"] = int(completed_analysis.get("uncertain_operation_count") or 0)
+            item["asr_provider"] = str(completed_asr.get("_provider") or "legacy_subtitle")
+            item["asr_fallback_reason"] = str(completed_asr.get("_fallback_reason") or "")
             item_outputs = {}
             for path in Path(item["output_dir"]).glob("*"):
                 if path.is_file():
@@ -3884,6 +4046,10 @@ def _load_ai_lab_source(job_id: str, item_id: str) -> dict[str, Any]:
     subtitle_style = dict(preset.get("subtitle") or {})
     capacity = build_layout_capacity(subtitle_style, width, height)
     duration = max(float(token.get("end", 0)) for token in tokens)
+    source_video = Path(str(item.get("video") or ""))
+    video_url = ""
+    if source_video.is_file():
+        video_url = f"/jobs/{quote(job_id)}/source-media/{quote(item_id)}"
     return {
         "tokens": tokens,
         "subtitle_style": subtitle_style,
@@ -3891,6 +4057,7 @@ def _load_ai_lab_source(job_id: str, item_id: str) -> dict[str, Any]:
         "auto_edit_mode": str(job.get("params", {}).get("auto_edit_mode") or "standard"),
         "width": width,
         "height": height,
+        "source_video": source_video,
         "public": {
             "job_id": job_id,
             "item_id": item_id,
@@ -3905,6 +4072,7 @@ def _load_ai_lab_source(job_id: str, item_id: str) -> dict[str, Any]:
             "hard_width_px": capacity.get("hard_width_px"),
             "recommended_max_units": capacity.get("recommended_max_units"),
             "absolute_max_units": capacity.get("absolute_max_units"),
+            "video_url": video_url,
         },
     }
 
@@ -3939,7 +4107,13 @@ def _job_progress(job: dict[str, Any]) -> dict[str, Any]:
     if job.get("status") == "failed" and "质量门" in str(job.get("error") or ""):
         quality_status = "blocked"
     elif job.get("status") == "done":
-        quality_status = "passed"
+        item_quality = [str(row.get("semantic_quality_status") or "") for row in items]
+        if any(value == "needs_review" for value in item_quality):
+            quality_status = "needs_review"
+        elif any(value == "safe_output" for value in item_quality):
+            quality_status = "safe_output"
+        else:
+            quality_status = "passed"
     if quality_status == "blocked":
         current_key, current_label = "quality_gate", "质量门阻止发布"
     elif job.get("status") == "failed":
@@ -4132,7 +4306,7 @@ def _runtime_status(settings: dict[str, Any] | None = None) -> dict[str, Any]:
     llm_ready = bool(
         settings.get("llm_enabled")
         and settings.get("llm_base_url")
-        and settings.get("llm_model")
+        and (settings.get("llm_fast_model") or settings.get("llm_model") or "deepseek-v4-flash")
         and settings.get("llm_api_key")
     )
     return {
@@ -4175,14 +4349,33 @@ def _public_settings(settings: dict[str, Any]) -> dict[str, Any]:
     llm_key = settings.get("llm_api_key", "")
     return {
         "volc_app_id": settings.get("volc_app_id", ""),
+        "volc_asr_mode": settings.get("volc_asr_mode", "bigmodel_flash"),
+        "volc_resource_id": settings.get("volc_resource_id", "volc.bigasr.auc_turbo"),
+        "volc_boosting_table_id": settings.get("volc_boosting_table_id", ""),
+        "volc_boosting_table_name": settings.get("volc_boosting_table_name", ""),
+        "business_terms_text": "\n".join(settings.get("business_terms") or []),
         "has_volc_access_token": bool(token),
         "subtitle_delay": settings.get("subtitle_delay", -0.12),
         "detect_disfluency": bool(settings.get("detect_disfluency", False)),
         "llm_enabled": bool(settings.get("llm_enabled", False)),
         "llm_base_url": settings.get("llm_base_url", ""),
         "llm_model": settings.get("llm_model", ""),
+        "llm_fast_model": settings.get("llm_fast_model") or "deepseek-v4-flash",
+        "llm_reasoning_model": settings.get("llm_reasoning_model", "deepseek-v4-pro"),
         "has_llm_api_key": bool(llm_key),
     }
+
+
+def _normalize_business_terms(value: str | list[str]) -> list[str]:
+    raw = value if isinstance(value, list) else re.split(r"[\r\n,，]+", str(value or ""))
+    result: list[str] = []
+    seen: set[str] = set()
+    for item in raw:
+        term = " ".join(str(item).strip().split())
+        if term and term not in seen:
+            seen.add(term)
+            result.append(term)
+    return result[:5000]
 
 
 def _preset_from_form(form: Any, preset_id: str) -> dict[str, Any]:

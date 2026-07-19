@@ -75,8 +75,18 @@
                 <input type="url" name="llm_base_url" value="{{ settings.llm_base_url }}" placeholder="https://api.example.com/v1" autocomplete="off">
               </label>
               <label class="field">
-                <span>模型名称</span>
-                <input type="text" name="llm_model" value="{{ settings.llm_model }}" placeholder="模型名称" autocomplete="off">
+                <span>兼容模型名称</span>
+                <input type="text" name="llm_model" value="{{ settings.llm_model }}" placeholder="旧任务兼容，可留空" autocomplete="off">
+              </label>
+              <label class="field">
+                <span>快速语义模型</span>
+                <input type="text" name="llm_fast_model" value="{{ settings.llm_fast_model }}" placeholder="deepseek-v4-flash" autocomplete="off">
+                <small class="field-note">负责全文候选、常规复核和字幕规划。</small>
+              </label>
+              <label class="field">
+                <span>疑难复核模型</span>
+                <input type="text" name="llm_reasoning_model" value="{{ settings.llm_reasoning_model }}" placeholder="deepseek-v4-pro" autocomplete="off">
+                <small class="field-note">仅在语义重复、关键内容或判断分歧时调用。</small>
               </label>
               <label class="field">
                 <span>API 密钥</span>
@@ -101,8 +111,32 @@
                 <span>Access Token</span>
                 <input type="password" name="volc_access_token" placeholder="{{ '已保存，留空则不修改' if settings.has_volc_access_token else '粘贴火山引擎 Access Token' }}" autocomplete="off">
               </label>
+              <label class="field">
+                <span>识别模式</span>
+                <select name="volc_asr_mode">
+                  <option value="bigmodel_flash" {{ 'selected' if settings.volc_asr_mode == 'bigmodel_flash' else '' }}>豆包大模型极速版（推荐）</option>
+                  <option value="legacy_subtitle" {{ 'selected' if settings.volc_asr_mode == 'legacy_subtitle' else '' }}>旧字幕识别接口</option>
+                </select>
+              </label>
+              <label class="field">
+                <span>大模型资源 ID</span>
+                <input type="text" name="volc_resource_id" value="{{ settings.volc_resource_id }}" placeholder="volc.bigasr.auc_turbo" autocomplete="off">
+              </label>
+              <label class="field">
+                <span>热词表 ID</span>
+                <input type="text" name="volc_boosting_table_id" value="{{ settings.volc_boosting_table_id }}" placeholder="可选：boosting_table_id" autocomplete="off">
+              </label>
+              <label class="field">
+                <span>热词表名称</span>
+                <input type="text" name="volc_boosting_table_name" value="{{ settings.volc_boosting_table_name }}" placeholder="ID 留空时可填 boosting_table_name" autocomplete="off">
+              </label>
             </div>
-            <p class="field-note">凭证只保存在本机的本地配置文件里。准备公网部署前，需要单独做密钥加密和用户隔离。</p>
+            <label class="field field-wide">
+              <span>业务词典</span>
+              <textarea name="business_terms" rows="5" placeholder="每行一个词，例如：获客体系&#10;企业微信&#10;产品信息">{{ settings.business_terms_text }}</textarea>
+              <small class="field-note">用于保护关键名词并验证同音纠错；热词表仍需在火山控制台创建。</small>
+            </label>
+            <p class="field-note">新任务优先使用极速版；账号未开通或音频超限时自动回退旧接口，并在任务诊断中记录原因。凭证只保存在本机。</p>
           </fieldset>
 
           <fieldset>

@@ -1,10 +1,17 @@
 {
   "volc_app_id": "",
   "volc_access_token": "",
+  "volc_asr_mode": "bigmodel_flash",
+  "volc_resource_id": "volc.bigasr.auc_turbo",
+  "volc_boosting_table_id": "",
+  "volc_boosting_table_name": "",
+  "business_terms": [],
   "subtitle_delay": -0.12,
   "detect_disfluency": false,
   "llm_enabled": false,
   "llm_base_url": "",
   "llm_model": "",
+  "llm_fast_model": "deepseek-v4-flash",
+  "llm_reasoning_model": "deepseek-v4-pro",
   "llm_api_key": ""
 }

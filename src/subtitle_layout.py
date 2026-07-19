@@ -202,22 +202,25 @@ def normalize_word_tokens(item: dict[str, Any], utterance_index: int) -> list[di
         if end <= start:
             end = max(start + 0.02, utterance_end)
         chars = _text_pieces(text)
+        confidence = _normalized_confidence(word.get("confidence"))
         if len(chars) <= 1:
-            normalized.append(_token(f"u{utterance_index:04d}-w{word_index:04d}", text, start, end, "asr"))
+            token = _token(f"u{utterance_index:04d}-w{word_index:04d}", text, start, end, "asr")
+            token["asr_confidence"] = confidence
+            normalized.append(token)
             continue
         char_duration = (end - start) / len(chars)
         for char_index, char in enumerate(chars, start=1):
             char_start = start + (char_index - 1) * char_duration
             char_end = end if char_index == len(chars) else start + char_index * char_duration
-            normalized.append(
-                _token(
+            token = _token(
                     f"u{utterance_index:04d}-w{word_index:04d}-c{char_index:02d}",
                     char,
                     char_start,
                     char_end,
                     "interpolated-within-word",
                 )
-            )
+            token["asr_confidence"] = confidence
+            normalized.append(token)
     if normalized:
         return normalized
     return tokens_from_text(
@@ -226,6 +229,16 @@ def normalize_word_tokens(item: dict[str, Any], utterance_index: int) -> list[di
         utterance_end,
         prefix=f"u{utterance_index:04d}",
     )
+
+
+def _normalized_confidence(value: Any) -> float | None:
+    try:
+        confidence = float(value)
+    except (TypeError, ValueError):
+        return None
+    if confidence <= 0:
+        return None
+    return min(1.0, confidence)
 
 
 def segment_tokens(

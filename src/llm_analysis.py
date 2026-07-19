@@ -11,16 +11,18 @@ import unicodedata
 import urllib.error
 import urllib.request
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 from urllib.parse import urlsplit
 
 from anchored_edit_plan import (
     ANCHORED_EDIT_PROMPT,
     ANCHORED_PLAN_VERSION,
+    CAPTION_ONLY_PROMPT,
     anchored_user_content,
     build_anchored_request,
     normalize_anchored_plan,
 )
+from semantic_edit import SEMANTIC_EDIT_VERSION, SEMANTIC_PROMPT_VERSION, analyze_semantic_edits
 from safe_json import loads_json
 from subtitle_layout import build_layout_context, measure_text
 
@@ -275,8 +277,14 @@ def analyze_transcript(
     prompt_override: str | None = None,
     max_attempts: int = 2,
     include_debug: bool = False,
+    fast_model: str | None = None,
+    reasoning_model: str | None = None,
+    business_terms: list[str] | None = None,
+    audio_evidence_provider: Callable[[dict[str, Any]], dict[str, Any] | None] | None = None,
+    semantic_prompts: dict[str, str] | None = None,
 ) -> dict[str, Any]:
-    if not base_url or not model or not api_key or not tokens:
+    effective_model = str(model or fast_model or "").strip()
+    if not base_url or not effective_model or not api_key or not tokens:
         return _empty_analysis("not_configured")
     endpoint = base_url.rstrip("/")
     if not endpoint.endswith("/chat/completions"):
@@ -284,9 +292,28 @@ def analyze_transcript(
     physical_request, validation_tokens = build_holistic_request(
         tokens, layout=layout, style=style, width=width, height=height
     )
+    if fast_model:
+        return _analyze_semantic_then_caption(
+            validation_tokens,
+            base_url=base_url,
+            api_key=api_key,
+            fast_model=fast_model,
+            reasoning_model=reasoning_model or fast_model,
+            timeout=timeout,
+            layout=layout,
+            style=style,
+            width=width,
+            height=height,
+            business_terms=business_terms or [],
+            max_attempts=max_attempts,
+            include_debug=include_debug,
+            audio_evidence_provider=audio_evidence_provider,
+            semantic_prompts=semantic_prompts or {},
+        )
     request_input = build_anchored_request(physical_request, validation_tokens)
     effective_prompt = (prompt_override or ANCHORED_EDIT_PROMPT).strip()
     prompt_fingerprint = hashlib.sha256(effective_prompt.encode("utf-8")).hexdigest()[:16]
+    model = effective_model
     cache_key = _cache_key(f"{PROMPT_VERSION}:{prompt_fingerprint}", model, request_input)
     cached = None if prompt_override else _read_cache(cache_dir, cache_key)
     if cached is not None:
@@ -326,6 +353,7 @@ def _request_holistic_analysis(
     system_prompt: str,
     max_attempts: int,
     include_debug: bool,
+    reasoning_effort: str = "medium",
 ) -> dict[str, Any]:
     base_messages = [
         {"role": "system", "content": system_prompt},
@@ -346,14 +374,14 @@ def _request_holistic_analysis(
             "max_tokens": completion_limit,
             "messages": messages,
         }
-        if is_v4:
+        if is_v4 and reasoning_effort != "disabled":
             # Transcript editing is a global reasoning task: the model must
             # compare retries, preserve unique facts, and then place boundaries.
             # Keep thinking enabled, but avoid `max`: on short transcripts it
             # can consume tens of thousands of reasoning tokens before emitting
             # a final answer, turning a one-minute edit into a 10+ minute wait.
             payload["thinking"] = {"type": "enabled"}
-            payload["reasoning_effort"] = "medium"
+            payload["reasoning_effort"] = reasoning_effort
         else:
             payload["temperature"] = 0
         started = time.perf_counter()
@@ -456,6 +484,158 @@ def _request_holistic_analysis(
             "model": model,
         })
     return failed
+
+
+def _analyze_semantic_then_caption(
+    tokens: list[dict[str, Any]],
+    *,
+    base_url: str,
+    api_key: str,
+    fast_model: str,
+    reasoning_model: str,
+    timeout: float,
+    layout: dict[str, Any] | None,
+    style: dict[str, Any] | None,
+    width: int | None,
+    height: int | None,
+    business_terms: list[str],
+    max_attempts: int,
+    include_debug: bool,
+    audio_evidence_provider: Callable[[dict[str, Any]], dict[str, Any] | None] | None,
+    semantic_prompts: dict[str, str],
+) -> dict[str, Any]:
+    semantic = analyze_semantic_edits(
+        tokens,
+        base_url=base_url,
+        api_key=api_key,
+        fast_model=fast_model,
+        reasoning_model=reasoning_model,
+        timeout=timeout,
+        business_terms=business_terms,
+        include_debug=include_debug,
+        audio_evidence_provider=audio_evidence_provider,
+        prompt_overrides=semantic_prompts,
+    )
+    combined_prompt_version = f"{SEMANTIC_PROMPT_VERSION}+caption-plan-v1"
+    if semantic.get("status") != "ok":
+        return {
+            **semantic,
+            "pipeline_version": "semantic-edit-v1",
+            "semantic_schema_version": SEMANTIC_EDIT_VERSION,
+            "prompt_version": combined_prompt_version,
+            "quality_status": "blocked",
+        }
+
+    deleted_ids = {
+        str(token_id)
+        for row in semantic.get("verified_deletions", [])
+        for token_id in row.get("token_ids", [])
+    }
+    correction_text_by_id = {
+        str(token_id): str(replacement_text)
+        for row in semantic.get("corrections", [])
+        for token_id, replacement_text in zip(
+            row.get("token_ids", []), row.get("replacement_token_texts", []), strict=False
+        )
+    }
+    retained: list[dict[str, Any]] = []
+    for token in tokens:
+        token_id = str(token.get("id") or "")
+        if token_id in deleted_ids:
+            continue
+        copied = dict(token)
+        if token_id in correction_text_by_id:
+            copied["text"] = correction_text_by_id[token_id]
+        if str(copied.get("text") or ""):
+            retained.append(copied)
+    if not retained:
+        return {
+            **semantic,
+            "status": "failed",
+            "reason": "语义编辑后没有可保留 token",
+            "quality_status": "blocked",
+            "prompt_version": combined_prompt_version,
+        }
+
+    physical, validation_tokens = build_holistic_request(
+        retained, layout=layout, style=style, width=width, height=height
+    )
+    request_input = build_anchored_request(physical, validation_tokens)
+    endpoint = base_url.rstrip("/")
+    if not endpoint.endswith("/chat/completions"):
+        endpoint += "/chat/completions"
+    caption_result = _request_holistic_analysis(
+        request_input,
+        endpoint=endpoint,
+        model=fast_model,
+        api_key=api_key,
+        timeout=timeout,
+        style=style,
+        width=width,
+        height=height,
+        source_tokens=validation_tokens,
+        system_prompt=CAPTION_ONLY_PROMPT,
+        max_attempts=max(1, min(2, int(max_attempts))),
+        include_debug=include_debug,
+        reasoning_effort="disabled",
+    )
+    if caption_result.get("status") != "ok":
+        return {
+            **semantic,
+            "status": "failed",
+            "reason": "字幕规划失败：" + str(caption_result.get("reason") or "invalid response"),
+            "caption_analysis": caption_result,
+            "quality_status": "blocked",
+            "prompt_version": combined_prompt_version,
+        }
+
+    original_index = {str(token.get("id") or ""): index for index, token in enumerate(tokens)}
+    for caption in caption_result.get("captions", []):
+        original_indices = [
+            original_index[str(token_id)]
+            for token_id in caption.get("token_ids", [])
+            if str(token_id) in original_index
+        ]
+        if original_indices:
+            caption["source_indices"] = [original_indices[0], original_indices[-1]]
+
+    semantic_usage = semantic.get("usage") or {}
+    caption_usage = caption_result.get("usage") or {}
+    total_usage = {
+        key: int(semantic_usage.get(key, 0) or 0) + int(caption_usage.get(key, 0) or 0)
+        for key in ("prompt_tokens", "completion_tokens", "total_tokens")
+    }
+    semantic_validation = semantic.get("validation") or {}
+    caption_validation = caption_result.get("validation") or {}
+    validation = {
+        "valid": bool(semantic_validation.get("valid")) and bool(caption_validation.get("valid")),
+        "errors": [*(semantic_validation.get("errors") or []), *(caption_validation.get("errors") or [])],
+        "token_coverage": semantic_validation.get("token_coverage", 0),
+        "caption_coverage": caption_validation.get("caption_coverage", 0),
+    }
+    return {
+        **caption_result,
+        "status": "ok" if validation["valid"] else "failed",
+        "pipeline_version": "semantic-edit-v1+caption-plan-v1",
+        "semantic_schema_version": SEMANTIC_EDIT_VERSION,
+        "prompt_version": combined_prompt_version,
+        "semantic_decisions": semantic,
+        "corrections": semantic.get("corrections", []),
+        "correction_candidates": semantic.get("correction_candidates", []),
+        "deletion_candidates": semantic.get("deletion_candidates", []),
+        "delete_ranges": semantic.get("verified_deletions", []),
+        "verified_deletions": semantic.get("verified_deletions", []),
+        "rejected_operations": semantic.get("rejected_operations", []),
+        "uncertain_operations": semantic.get("uncertain_operations", []),
+        "uncertain_operation_count": semantic.get("uncertain_operation_count", 0),
+        "critical_uncertain_count": semantic.get("critical_uncertain_count", 0),
+        "semantic_quality_status": semantic.get("semantic_quality_status", "blocked"),
+        "quality_status": semantic.get("semantic_quality_status", "blocked"),
+        "validation": validation,
+        "usage": total_usage,
+        "api_calls": int(semantic.get("api_calls", 0)) + int(caption_result.get("api_calls", 0)),
+        "models": semantic.get("models", {}),
+    }
 
 
 def _validate_deletion_survival(result: dict[str, Any], tokens: list[dict[str, Any]]) -> None:

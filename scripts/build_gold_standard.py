@@ -19,13 +19,27 @@ def build_drafts(input_dir: Path, jobs_dir: Path, output_dir: Path, count: int =
         video = input_dir / f"{index}.mp4"
         if not video.is_file():
             continue
+        target = output_dir / f"{index}.json"
+        existing = _read_json(target)
         artifact = artifacts.get(video.name, {})
         analysis = _read_json(Path(artifact.get("analysis", ""))) if artifact.get("analysis") else {}
         raw_segments = _read_list(Path(artifact.get("segments", ""))) if artifact.get("segments") else []
         decisions = _read_json(Path(artifact.get("decisions", ""))) if artifact.get("decisions") else {}
+        existing_transcript = existing.get("transcript") if isinstance(existing.get("transcript"), dict) else {}
+        if not raw_segments:
+            raw_segments = [
+                segment for segment in existing_transcript.get("segments", []) if isinstance(segment, dict)
+            ]
         transcript = "".join(str(segment.get("text") or "") for segment in raw_segments)
+        tokens = [
+            token
+            for segment in raw_segments
+            for token in (segment.get("tokens") or [])
+            if isinstance(token, dict)
+        ]
         draft = {
-            "version": 1,
+            "version": 2,
+            "schema": "semantic-edit-gold-v2",
             "source": video.name,
             "source_sha256": _sha256(video),
             "source_bytes": video.stat().st_size,
@@ -34,48 +48,59 @@ def build_drafts(input_dir: Path, jobs_dir: Path, output_dir: Path, count: int =
             "transcript": {
                 "text": transcript,
                 "segments": raw_segments,
-                "source_job": artifact.get("job_id", ""),
-            },
-            "correct_terms": [
+                "tokens": tokens,
+                    "source_job": artifact.get("job_id", "") or existing_transcript.get("source_job", ""),
+                },
+            "correction_labels": existing.get("correction_labels") or [
                 {
                     "token_ids": item.get("token_ids", []),
-                    "text": item.get("replacement", ""),
+                    "source_text": item.get("source_text", item.get("text", "")),
+                    "replacement": item.get("replacement", ""),
+                    "expected_apply": None,
+                    "critical": False,
                     "source": "ai_draft",
                 }
                 for item in analysis.get("corrections", [])
             ],
-            "protected_phrases": analysis.get("forbidden_breaks", []),
-            "breakpoints": [
-                {"after_token_id": sentence.get("token_ids", [""])[-1], "source": "ai_draft"}
-                for sentence in analysis.get("final_sentences", [])
-                if sentence.get("token_ids")
-            ],
-            "deletion_labels": [
+            "deletion_labels": existing.get("deletion_labels") or [
                 {
                     **candidate,
-                    "expected_delete": any(
-                        candidate.get("token_ids") == applied.get("token_ids")
-                        for applied in decisions.get("verified_deletions", decisions.get("applied_deletions", []))
-                    ),
+                    "expected_delete": None,
+                    "preferred_take": candidate.get("preferred_take", ""),
                     "source": "ai_draft",
                 }
                 for candidate in decisions.get("deletion_candidates", analysis.get("deletion_candidates", []))
             ],
-            "forbidden_deletions": [],
-            "cover_safe_zones": {
+            "preferred_takes": existing.get("preferred_takes", []),
+            "forbidden_deletions": existing.get("forbidden_deletions", []),
+            "ambiguous_spans": existing.get("ambiguous_spans", []),
+            "business_terms": existing.get("business_terms", []),
+            "semantic_acceptance": existing.get("semantic_acceptance") or {
+                "publish_without_changes": None,
+                "critical_term_errors": None,
+                "wrong_deletion_duration_ms": None,
+            },
+            "legacy_layout_labels": {
+                "protected_phrases": existing.get("protected_phrases", analysis.get("forbidden_breaks", [])),
+                "breakpoints": existing.get("breakpoints") or [
+                    {"after_token_id": sentence.get("token_ids", [""])[-1], "source": "ai_draft"}
+                    for sentence in analysis.get("final_sentences", [])
+                    if sentence.get("token_ids")
+                ],
+            },
+            "cover_safe_zones": existing.get("cover_safe_zones") or {
                 "avoid_top_ratio": 0.10,
                 "person_safe_center_width_ratio": 0.45,
                 "title_regions": ["top", "bottom"],
                 "reviewed": False,
             },
-            "review": {
+            "review": existing.get("review") or {
                 "status": "pending",
                 "reviewed_at": None,
                 "reviewed_by": None,
-                "notes": "研发验收用；未完成逐段审校前不得计入发布门。",
+                "notes": "AI 只生成候选草稿；expected_* 未人工填写前不得计入发布门。",
             },
         }
-        target = output_dir / f"{index}.json"
         target.write_text(json.dumps(draft, ensure_ascii=False, indent=2), encoding="utf-8")
         written.append(target)
     return written
@@ -91,10 +116,17 @@ def _latest_artifacts_by_source(jobs_dir: Path) -> dict[str, dict[str, str]]:
             if not source or source in result:
                 continue
             work = job_path.parent / "work" / str(item.get("id") or "001")
+            segments_path = next((
+                work / name for name in (
+                    "raw_transcript_segments.json", "aligned_transcript_segments.json", "volcengine_segments.json"
+                ) if (work / name).is_file()
+            ), None)
+            if segments_path is None:
+                continue
             result[source] = {
                 "job_id": str(job.get("id") or job_path.parent.name),
                 "analysis": str(work / "transcript_analysis.json"),
-                "segments": str(work / "raw_transcript_segments.json"),
+                "segments": str(segments_path),
                 "decisions": str(work / "ai_decisions.json"),
             }
     return result

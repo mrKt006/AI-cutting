@@ -61,13 +61,20 @@ def main() -> int:
         ("Render profile compatibility", [py, "scripts/check_render_profiles.py"]),
         ("Subtitle timing offset", [py, "scripts/check_subtitle_timing.py"]),
         ("Evaluation report", [py, "scripts/check_evaluation_report.py"]),
+        ("Semantic gold evaluation", [py, "scripts/evaluate_semantic_gold.py"]),
         ("Training export", [py, "scripts/check_training_export.py"]),
         ("Subtitle intelligence", [py, "scripts/check_subtitle_intelligence.py"]),
+        ("Semantic edit compiler", [py, "scripts/check_semantic_edit.py"]),
         ("Web error boundaries", [py, "scripts/check_web_error_boundaries.py"]),
         ("Edit page JS", [py, "scripts/check_edit_page_js.py"]),
+        ("AI lab JS", [py, "scripts/check_ai_lab_js.py"]),
         (
             "Impeccable detector",
-            ["node", ".agents/skills/impeccable/scripts/detect.mjs", "--json", "web/templates/edit.html", "web/static/style.css"],
+            [
+                "node", ".agents/skills/impeccable/scripts/detect.mjs", "--json",
+                "web/templates/edit.html", "web/templates/ai_lab.html", "web/templates/settings.html",
+                "web/static/style.css",
+            ],
         ),
     ]
 

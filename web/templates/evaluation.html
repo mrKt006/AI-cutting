@@ -39,6 +39,21 @@
         <article><span>恢复 AI 删除</span><strong>{{ report.metrics.restored_deletions }}<small>次</small></strong></article>
       </section>
 
+      <section class="surface semantic-quality-summary" aria-labelledby="semantic-quality-title">
+        <div class="evaluation-list-head">
+          <strong id="semantic-quality-title">语义编辑发布门</strong>
+          <span>{{ '已通过固定集' if semantic_report.release_gate.passed else '未通过；AI 草稿不会计入人工金标准' }}</span>
+        </div>
+        <dl class="semantic-quality-metrics">
+          <div><dt>已审校金标准</dt><dd>{{ semantic_report.metrics.reviewed_samples }}/10</dd></div>
+          <div><dt>删除 precision</dt><dd>{{ '%.1f%%'|format(semantic_report.metrics.deletion_span_precision * 100) if semantic_report.metrics.deletion_span_precision is not none else '—' }}</dd></div>
+          <div><dt>删除 recall</dt><dd>{{ '%.1f%%'|format(semantic_report.metrics.deletion_span_recall * 100) if semantic_report.metrics.deletion_span_recall is not none else '—' }}</dd></div>
+          <div><dt>错误删除 token</dt><dd>{{ semantic_report.metrics.wrong_delete_tokens }}</dd></div>
+          <div><dt>关键名词错误</dt><dd>{{ semantic_report.metrics.critical_term_errors }}</dd></div>
+          <div><dt>无需修改发布</dt><dd>{{ semantic_report.metrics.publish_without_changes }}</dd></div>
+        </dl>
+      </section>
+
       {% if report.gaps %}
       <section class="quality-gaps" aria-label="未达到的验收条件">
         {% for gap in report.gaps %}<p>{{ gap }}</p>{% endfor %}

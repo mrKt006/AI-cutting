@@ -241,7 +241,7 @@ def main() -> int:
     if (
         ai_lab_response.status_code != 200
         or "AI 字幕实验室" not in ai_lab_response.text
-        or "只模拟决策与校验" not in ai_lab_response.text
+        or "实验结果不会覆盖原任务" not in ai_lab_response.text
         or "llm_api_key" in ai_lab_response.text
     ):
         print("AI subtitle lab page or credential isolation check failed.")

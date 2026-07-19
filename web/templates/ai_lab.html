@@ -27,7 +27,7 @@
         <div>
           <p class="section-kicker">开发与验收 · {{ prompt_version }}</p>
           <h1>AI 字幕实验室</h1>
-          <p>使用真实 ASR 完整原文和预设宽度反复测试标记提示词；只模拟决策与校验，不剪视频，也不覆盖原任务。</p>
+          <p>用真实音视频逐项检查候选、独立复核、疑难升级与字幕规划；实验结果不会覆盖原任务。</p>
         </div>
         <div id="run-state" class="lab-run-state idle" role="status" aria-live="polite">等待运行</div>
       </header>
@@ -48,32 +48,40 @@
       <div class="lab-grid">
         <section class="lab-panel lab-prompt-panel" aria-labelledby="prompt-title">
           <div class="lab-panel-head">
-            <div><span class="lab-step">01</span><h2 id="prompt-title">提示词</h2></div>
+            <div><span class="lab-step">规则</span><h2 id="prompt-title">原片与规则</h2></div>
             <div class="lab-head-actions">
               <button id="reset-prompt" class="ghost-button small" type="button">恢复生产版</button>
               <button id="copy-prompt" class="ghost-button small" type="button">复制</button>
             </div>
           </div>
-          <label class="sr-only" for="prompt-editor">DeepSeek 系统提示词</label>
+          <video id="lab-source-video" class="lab-source-video" controls preload="metadata" playsinline hidden></video>
+          <div class="lab-prompt-tabs" role="tablist" aria-label="语义阶段提示词">
+            <button class="lab-prompt-tab is-active" type="button" role="tab" aria-selected="true" data-prompt="candidate">候选发现</button>
+            <button class="lab-prompt-tab" type="button" role="tab" aria-selected="false" data-prompt="review">独立复核</button>
+            <button class="lab-prompt-tab" type="button" role="tab" aria-selected="false" data-prompt="pro_review">疑难复核</button>
+          </div>
+          <label class="sr-only" for="prompt-editor">当前语义阶段系统提示词</label>
           <textarea id="prompt-editor" class="lab-prompt-editor" spellcheck="false"></textarea>
           <div class="lab-prompt-foot">
             <span id="prompt-count">0 字</span>
             <span>Ctrl + Enter 运行</span>
           </div>
-          <button id="run-lab" class="primary-button lab-run-button" type="button">模拟生成字幕</button>
-          <p class="lab-safety-note">使用设置页已保存的 API Key，密钥不会发送到浏览器。正常产生 1 次调用；确定性校验失败时会携带具体错误完整重试 1 次。</p>
+          <button id="run-lab" class="primary-button lab-run-button" type="button">运行完整语义链路</button>
+          <p class="lab-safety-note">Flash 负责候选和常规复核，Pro 只处理疑难项。密钥不会进入浏览器；不确定删除会保留原话。</p>
         </section>
 
         <section class="lab-panel lab-result-panel" aria-labelledby="result-title">
           <div class="lab-panel-head">
-            <div><span class="lab-step">02</span><h2 id="result-title">校验与字幕时间轴</h2></div>
+            <div><span class="lab-step">结果</span><h2 id="result-title">语义决定与字幕</h2></div>
             <span id="result-badge" class="lab-result-badge neutral">尚未运行</span>
           </div>
           <div id="result-summary" class="lab-metrics" aria-live="polite">
-            <div><span>字幕</span><strong>—</strong></div>
-            <div><span>纠错</span><strong>—</strong></div>
-            <div><span>删除</span><strong>—</strong></div>
-            <div><span>耗时</span><strong>—</strong></div>
+            <div><span>字幕</span><strong>待运行</strong></div>
+            <div><span>纠错</span><strong>待运行</strong></div>
+            <div><span>已验证删除</span><strong>待运行</strong></div>
+            <div><span>模型调用</span><strong>待运行</strong></div>
+            <div><span>Token</span><strong>待运行</strong></div>
+            <div><span>模型 / 耗时</span><strong>待运行</strong></div>
           </div>
           <div id="validation-errors" class="lab-errors" hidden></div>
           <div id="decision-review" class="lab-decision-review" hidden></div>
@@ -90,14 +98,14 @@
 
         <aside class="lab-panel lab-inspector" aria-labelledby="inspector-title">
           <div class="lab-panel-head">
-            <div><span class="lab-step">03</span><h2 id="inspector-title">发送与返回</h2></div>
+            <div><span class="lab-step">证据</span><h2 id="inspector-title">证据与原始数据</h2></div>
           </div>
           <div class="lab-tabs" role="tablist" aria-label="数据检查器">
             <button class="lab-tab is-active" role="tab" aria-selected="true" aria-controls="request-pane" id="request-tab" type="button">发送给 AI</button>
             <button class="lab-tab" role="tab" aria-selected="false" aria-controls="response-pane" id="response-tab" type="button">AI 原始返回</button>
           </div>
           <section id="request-pane" class="lab-code-pane" role="tabpanel" aria-labelledby="request-tab">
-            <p>这是生产运行时传给 DeepSeek 的完整原文和宽度约束，不包含 token 索引、时间戳或 API Key。</p>
+            <p>语义阶段只包含不可变 token、有效停顿、置信度、风险和业务词典；不包含字体、封面或 API Key。</p>
             <pre id="request-json">正在载入真实 token…</pre>
           </section>
           <section id="response-pane" class="lab-code-pane" role="tabpanel" aria-labelledby="response-tab" hidden>
@@ -133,10 +141,25 @@
     const captionList = document.getElementById("caption-list");
     const captionStage = document.getElementById("caption-stage");
     const captionMeta = document.getElementById("caption-meta");
-    let productionPrompt = "";
+    const sourceVideo = document.getElementById("lab-source-video");
+    let productionPrompts = {};
+    let draftPrompts = {};
+    let activePrompt = "candidate";
     let sourceContext = null;
     const pagePromptVersion = {{ prompt_version | tojson }};
-    const promptStorageKey = () => `ai-cutting-lab-prompt:${sourceContext?.prompt_version || "unknown"}`;
+    const promptStorageKey = (key) => `ai-cutting-lab-prompt:${sourceContext?.prompt_version || "unknown"}:${key}`;
+    const saveActivePrompt = () => { draftPrompts[activePrompt] = promptEditor.value; };
+    const showPrompt = (key) => {
+      saveActivePrompt();
+      activePrompt = key;
+      promptEditor.value = draftPrompts[key] || productionPrompts[key] || "";
+      document.querySelectorAll(".lab-prompt-tab").forEach((tab) => {
+        const selected = tab.dataset.prompt === key;
+        tab.classList.toggle("is-active", selected);
+        tab.setAttribute("aria-selected", String(selected));
+      });
+      updatePromptCount();
+    };
 
     const selectedSource = () => {
       const [jobId, itemId] = sampleSelect.value.split("::");
@@ -173,13 +196,22 @@
           return;
         }
         sourceContext = data;
-        productionPrompt = data.prompt;
+        productionPrompts = data.prompts || {candidate: data.prompt};
         if (!keepPrompt || !promptEditor.value) {
-          promptEditor.value = localStorage.getItem(promptStorageKey()) || productionPrompt;
-          updatePromptCount();
+          draftPrompts = Object.fromEntries(Object.entries(productionPrompts).map(([key, value]) => [key, localStorage.getItem(promptStorageKey(key)) || value]));
+          activePrompt = "candidate";
+          promptEditor.value = draftPrompts.candidate || "";
+          showPrompt("candidate");
         }
         requestJson.textContent = formatJson(data.request_input);
         showFacts(data.source, data.configured, data.model);
+        if (data.source.video_url) {
+          sourceVideo.src = data.source.video_url;
+          sourceVideo.hidden = false;
+        } else {
+          sourceVideo.removeAttribute("src");
+          sourceVideo.hidden = true;
+        }
         setRunState("真实输入已就绪", "idle");
         const url = new URL(location.href);
         url.searchParams.set("job_id", jobId);
@@ -194,32 +226,50 @@
     }
     function showCaption(caption, hardWidth) {
       captionStage.innerHTML = `<strong>${escapeHtml(caption.text)}</strong>`;
-      captionMeta.textContent = `${caption.start.toFixed(2)}s – ${caption.end.toFixed(2)}s · token ${caption.start_i}–${caption.end_i} · ${caption.width_px ?? "—"}px / ${Math.round(hardWidth || 0)}px`;
+      captionMeta.textContent = `${caption.start.toFixed(2)}s – ${caption.end.toFixed(2)}s · token ${caption.start_i}–${caption.end_i} · ${caption.width_px ?? "暂无"}px / ${Math.round(hardWidth || 0)}px`;
     }
     function showDeletion(deletion) {
-      const accepted = deletion.accepted;
+      const accepted = deletion.decision_status === "verified" || deletion.accepted;
       captionStage.innerHTML = `<strong class="lab-deleted-preview">${escapeHtml(deletion.source_text)}</strong>`;
-      captionMeta.textContent = `${deletion.start.toFixed(2)}s – ${deletion.end.toFixed(2)}s · token ${deletion.start_i}–${deletion.end_i} · ${accepted ? "DeepSeek 决定删除" : "结构校验未执行，成片会保留"}`;
+      const status = accepted ? "双重验证通过，将删除" : (deletion.decision_status === "rejected" ? "复核拒绝，原话保留" : "证据不足，原话保留");
+      captionMeta.textContent = `${Number(deletion.start || 0).toFixed(2)}s – ${Number(deletion.end || 0).toFixed(2)}s · token ${deletion.start_i}–${deletion.end_i} · ${status}`;
+      if (sourceVideo.src) {
+        sourceVideo.currentTime = Math.max(0, Number(deletion.start || 0) - 0.8);
+        sourceVideo.play().catch(() => {});
+      }
     }
-    function renderDecisions(corrections, deletions) {
-      if (!corrections.length && !deletions.length) {
+    function renderDecisions(corrections, operations, reviews) {
+      if (!corrections.length && !operations.length) {
         decisionReview.hidden = true;
         decisionReview.innerHTML = "";
         return;
       }
-      const deletionRows = deletions.map((row) => `<div class="lab-decision-row ${row.accepted ? "accepted" : "rejected"}">
-        <span>${row.accepted ? "将删除" : "结构校验未执行，原文已保留"}</span>
+      const reviewById = Object.fromEntries((reviews || []).map((row) => [row.candidate_id, row]));
+      const deletionRows = operations.filter((row) => (row.operation || "deletion") === "deletion").map((row) => {
+        const accepted = row.decision_status === "verified";
+        const review = reviewById[row.candidate_id] || {};
+        const flash = review.flash || row.independent_review || {};
+        const pro = review.pro || row.pro_review || {};
+        const statusText = accepted ? "将删除" : (row.decision_status === "rejected" ? "已拒绝" : "不确定，保留");
+        return `<button class="lab-decision-row ${accepted ? "accepted" : "rejected"}" type="button" data-start="${row.start || 0}" data-end="${row.end || 0}">
+        <span>${statusText}</span>
         <strong>${escapeHtml(row.source_text)}</strong>
-        <small>token ${row.start_i}–${row.end_i} · ${escapeHtml(deletionTypeLabel(row.type))} · ${Math.round(Number(row.confidence || 0) * 100)}% · ${escapeHtml(safetyReasonLabel(row.safety_reason))}</small>
-      </div>`).join("");
-      const correctionRows = corrections.map((row) => `<div class="lab-decision-row corrected">
-        <span>纠错</span>
+        <small>${escapeHtml(deletionTypeLabel(row.type))} · Flash ${escapeHtml(flash.verdict || "暂无")} ${Math.round(Number(flash.confidence || 0) * 100)}%${pro.verdict ? ` · Pro ${escapeHtml(pro.verdict)} ${Math.round(Number(pro.confidence || 0) * 100)}%` : ""}<br>${escapeHtml((pro.reason || flash.reason || row.reason || "").slice(0, 150))}</small>
+      </button>`;
+      }).join("");
+      const correctionRows = operations.filter((row) => row.operation === "correction").map((row) => `<button class="lab-decision-row corrected" type="button" data-start="${row.start || 0}" data-end="${row.end || 0}">
+        <span>${row.decision_status === "verified" ? "已纠错" : "保留原词"}</span>
         <strong><s>${escapeHtml(row.source_text)}</s> → ${escapeHtml(row.replacement)}</strong>
-        <small>token ${row.start_i}–${row.end_i} · ${Math.round(Number(row.confidence || 0) * 100)}% · ${escapeHtml(row.reason)}</small>
-      </div>`).join("");
+        <small>token ${row.start_i}–${row.end_i} · ${escapeHtml((row.final_verdict || row.reason || "").slice(0, 150))}</small>
+      </button>`).join("");
       decisionReview.hidden = false;
-      decisionReview.innerHTML = `<details open><summary>删除审查 <b>${deletions.length}</b></summary>${deletionRows || '<p class="lab-none">没有删除候选</p>'}</details>
-        <details ${corrections.length ? "open" : ""}><summary>纠错审查 <b>${corrections.length}</b></summary>${correctionRows || '<p class="lab-none">没有纠错</p>'}</details>`;
+      decisionReview.innerHTML = `<details open><summary>删除审查 <b>${operations.filter((row) => (row.operation || "deletion") === "deletion").length}</b></summary>${deletionRows || '<p class="lab-none">没有删除候选</p>'}</details>
+        <details ${correctionRows ? "open" : ""}><summary>纠错审查 <b>${operations.filter((row) => row.operation === "correction").length}</b></summary>${correctionRows || '<p class="lab-none">没有纠错候选</p>'}</details>`;
+      decisionReview.querySelectorAll(".lab-decision-row").forEach((button) => button.addEventListener("click", () => {
+        if (!sourceVideo.src) return;
+        sourceVideo.currentTime = Math.max(0, Number(button.dataset.start || 0) - 0.8);
+        sourceVideo.play().catch(() => {});
+      }));
     }
     function renderCaptions(captions, deletions, hardWidth) {
       if (!captions.length && !deletions.length) {
@@ -233,11 +283,12 @@
       ].sort((left, right) => left.start_i - right.start_i || (left.eventType === "deletion" ? -1 : 1));
       captionList.innerHTML = events.map((event, eventIndex) => {
         if (event.eventType === "deletion") {
-          return `<button class="lab-caption-row lab-deletion-row ${event.accepted ? "accepted" : "rejected"}" type="button" data-event="${eventIndex}">
+          const accepted = event.decision_status === "verified" || event.accepted;
+          return `<button class="lab-caption-row lab-deletion-row ${accepted ? "accepted" : "rejected"}" type="button" data-event="${eventIndex}">
             <span class="lab-caption-time">${event.start.toFixed(1)}–${event.end.toFixed(1)}s</span>
-            <strong><s>${escapeHtml(event.source_text)}</s> <em>${event.accepted ? "将删除" : "会保留"}</em></strong>
+            <strong><s>${escapeHtml(event.source_text)}</s> <em>${accepted ? "将删除" : "会保留"}</em></strong>
             <span class="lab-width"></span>
-            <span class="lab-width-value">${event.accepted ? "删除" : "已保留"}</span>
+            <span class="lab-width-value">${accepted ? "删除" : "已保留"}</span>
           </button>`;
         }
         const ratio = Math.min(100, Math.round((Number(event.width_px || 0) / Math.max(1, hardWidth)) * 100));
@@ -245,7 +296,7 @@
           <span class="lab-caption-time">${event.start.toFixed(1)}–${event.end.toFixed(1)}s</span>
           <strong>${escapeHtml(event.text)}</strong>
           <span class="lab-width"><i style="width:${ratio}%"></i></span>
-          <span class="lab-width-value">${event.width_px ?? "—"}px</span>
+          <span class="lab-width-value">${event.width_px ?? "暂无"}px</span>
         </button>`;
       }).join("");
       captionList.querySelectorAll(".lab-caption-row").forEach((button) => {
@@ -261,9 +312,10 @@
     }
     async function runLab() {
       const {jobId, itemId} = selectedSource();
-      const prompt = promptEditor.value.trim();
+      saveActivePrompt();
+      const prompt = draftPrompts.candidate?.trim();
       if (!prompt) { promptEditor.focus(); return; }
-      localStorage.setItem(promptStorageKey(), prompt);
+      Object.entries(draftPrompts).forEach(([key, value]) => localStorage.setItem(promptStorageKey(key), value));
       runButton.disabled = true;
       runButton.textContent = "DeepSeek 分析中…";
       setRunState("正在调用 DeepSeek；校验失败最多自动重试一次", "running");
@@ -274,13 +326,16 @@
         const response = await fetch("/api/ai-lab/run", {
           method: "POST",
           headers: {"Content-Type": "application/json"},
-          body: JSON.stringify({job_id: jobId, item_id: itemId, prompt, prompt_version: pagePromptVersion}),
+          body: JSON.stringify({job_id: jobId, item_id: itemId, prompts: draftPrompts, prompt_version: pagePromptVersion}),
         });
         const data = await response.json();
         if (!response.ok) throw new Error(data.detail || "模拟失败");
         requestJson.textContent = formatJson(data.request_input);
-        try { responseJson.textContent = formatJson(JSON.parse(data.raw_response)); }
-        catch (_) { responseJson.textContent = data.raw_response || "模型没有返回正文"; }
+        if (data.stage_traces?.length) responseJson.textContent = formatJson(data.stage_traces);
+        else {
+          try { responseJson.textContent = formatJson(JSON.parse(data.raw_response)); }
+          catch (_) { responseJson.textContent = data.raw_response || "模型没有返回正文"; }
+        }
         const passed = Boolean(data.ok);
         resultBadge.textContent = passed ? "本地校验通过" : "本地校验未通过";
         resultBadge.className = `lab-result-badge ${passed ? "passed" : "failed"}`;
@@ -289,12 +344,14 @@
           <div><span>字幕</span><strong>${data.captions.length}</strong></div>
           <div><span>纠错</span><strong>${data.corrections.length}</strong></div>
           <div><span>删除</span><strong>${data.deletions.length}</strong></div>
-          <div><span>调用 / 末次耗时</span><strong>${data.attempt_count || 1}次 · ${(Number(data.latency_ms || 0) / 1000).toFixed(1)}s</strong></div>`;
+          <div><span>模型调用</span><strong>${data.api_calls || 0} 次</strong></div>
+          <div><span>Token</span><strong>${Number(data.usage?.total_tokens || 0).toLocaleString()}</strong></div>
+          <div><span>模型 / 耗时</span><strong>${escapeHtml(data.models?.fast || data.model || "暂无")} · ${(Number(data.latency_ms || 0) / 1000).toFixed(1)}s</strong><small>${escapeHtml(data.prompt_version || "")}</small></div>`;
         const errors = data.errors || [];
         validationErrors.hidden = errors.length === 0;
         validationErrors.innerHTML = errors.length ? `<strong>为什么没通过</strong>${errors.map((error) => `<p>${error}</p>`).join("")}` : "";
-        renderDecisions(data.corrections, data.deletions);
-        renderCaptions(data.captions, data.deletions, data.source.hard_width_px);
+        renderDecisions(data.corrections, data.semantic_operations || data.deletions, data.reviews || []);
+        renderCaptions(data.captions, (data.semantic_operations || []).filter((row) => (row.operation || "deletion") === "deletion"), data.source.hard_width_px);
       } catch (error) {
         resultBadge.textContent = "运行失败";
         resultBadge.className = "lab-result-badge failed";
@@ -303,12 +360,13 @@
         setRunState(error.message || "运行失败", "failed");
       } finally {
         runButton.disabled = false;
-        runButton.textContent = "模拟生成字幕";
+        runButton.textContent = "运行完整语义链路";
       }
     }
     document.getElementById("reset-prompt").addEventListener("click", () => {
-      promptEditor.value = productionPrompt;
-      localStorage.removeItem(promptStorageKey());
+      draftPrompts[activePrompt] = productionPrompts[activePrompt] || "";
+      promptEditor.value = draftPrompts[activePrompt];
+      localStorage.removeItem(promptStorageKey(activePrompt));
       updatePromptCount();
     });
     document.getElementById("copy-prompt").addEventListener("click", async (event) => {
@@ -325,6 +383,7 @@
       });
     }));
     promptEditor.addEventListener("input", updatePromptCount);
+    document.querySelectorAll(".lab-prompt-tab").forEach((tab) => tab.addEventListener("click", () => showPrompt(tab.dataset.prompt)));
     promptEditor.addEventListener("keydown", (event) => {
       if (event.ctrlKey && event.key === "Enter") { event.preventDefault(); runLab(); }
     });

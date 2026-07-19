@@ -12,10 +12,12 @@ from datetime import datetime
 from pathlib import Path
 
 from cut_silence import Segment, build_keep_segments, cut_video, detect_silences
+from asr_provider import DEFAULT_RESOURCE_ID, recheck_audio_span, transcribe_audio
 from disfluency import detect_repeated_utterances
 from ffmpeg_utils import media_duration, require_tool, video_size
 from make_cover import make_cover
 from llm_analysis import PROMPT_VERSION, analyze_transcript, apply_high_confidence_corrections
+from semantic_edit import SEMANTIC_PROMPT_VERSION
 from make_subtitle import TimingSegment, make_cues_from_segmented_timings, write_ass, write_srt
 from render_video import burn_subtitles
 from safe_json import write_json_file
@@ -23,7 +25,7 @@ from style_presets import get_style_preset
 from subtitle_layout import build_layout_capacity, flatten_segment_tokens, segment_tokens, tokens_from_text, wrap_title_text
 from text_utils import read_text, strip_keyword_marks
 from transcript_alignment import align_transcript_tokens
-from volc_asr import convert_utterances, extract_wav, query_until_done, submit_audio
+from volc_asr import extract_wav
 
 
 LLM_CACHE_DIR = Path(__file__).resolve().parents[1] / "web" / ".cache" / "llm"
@@ -55,9 +57,16 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--volc-words-per-line", type=int, default=15, help="Volc subtitle words_per_line parameter")
     parser.add_argument("--volc-max-lines", type=int, default=1, help="Volc subtitle max_lines parameter")
     parser.add_argument("--volc-timeout", type=float, default=600.0, help="max seconds to wait for Volcengine ASR")
+    parser.add_argument("--volc-asr-mode", choices=("bigmodel_flash", "legacy_subtitle"), default="bigmodel_flash")
+    parser.add_argument("--volc-resource-id", default=DEFAULT_RESOURCE_ID)
+    parser.add_argument("--volc-boosting-table-id", default="")
+    parser.add_argument("--volc-boosting-table-name", default="")
     parser.add_argument("--llm-enabled", action="store_true", help="analyze transcript with an OpenAI-compatible model")
     parser.add_argument("--llm-base-url", default=None, help="OpenAI-compatible API base URL")
     parser.add_argument("--llm-model", default=None, help="OpenAI-compatible model name")
+    parser.add_argument("--llm-fast-model", default=None, help="fast semantic candidate/review model")
+    parser.add_argument("--llm-reasoning-model", default=None, help="reasoning model for disputed semantic operations")
+    parser.add_argument("--business-terms", default="", help="newline-separated protected business terms")
     parser.add_argument("--llm-timeout", type=float, default=120.0, help="LLM request timeout")
     parser.add_argument("--output-profile", choices=("platform", "master", "legacy"), default="platform")
     parser.add_argument("--auto-edit-mode", choices=["conservative", "standard", "aggressive"], default="standard", help="automatic AI editing strength")
@@ -125,6 +134,10 @@ def main() -> int:
                     words_per_line=args.volc_words_per_line,
                     max_lines=args.volc_max_lines,
                     timeout=args.volc_timeout,
+                    asr_mode=args.volc_asr_mode,
+                    resource_id=args.volc_resource_id,
+                    boosting_table_id=args.volc_boosting_table_id,
+                    boosting_table_name=args.volc_boosting_table_name,
                 )
                 _save_checkpoint(checkpoint_dir, "asr", {"segments": _timing_segments_data(raw_segments), "response": raw_asr})
             _stage_checkpoint(args, "asr")
@@ -143,10 +156,15 @@ def main() -> int:
             _stage_checkpoint(args, "alignment")
 
             analysis = _load_checkpoint(checkpoint_dir, "analysis")
+            expected_analysis_prompt = (
+                f"{SEMANTIC_PROMPT_VERSION}+caption-plan-v1"
+                if args.llm_fast_model
+                else PROMPT_VERSION
+            )
             analysis_stale = bool(
                 args.llm_enabled
                 and analysis
-                and analysis.get("prompt_version") != PROMPT_VERSION
+                and analysis.get("prompt_version") != expected_analysis_prompt
             )
             if analysis_stale:
                 analysis = {}
@@ -158,6 +176,8 @@ def main() -> int:
                     subtitle_style,
                     source_width,
                     source_height,
+                    source_video=video,
+                    temporary_dir=Path(tmp),
                 )
                 _save_checkpoint(checkpoint_dir, "analysis", analysis)
             analysis["transcript_alignment_status"] = transcript_alignment.get("status")
@@ -286,7 +306,8 @@ def main() -> int:
                 (editor_work_dir / "ai_decisions.json").write_text(
                     json.dumps(
                         {
-                            "version": 2,
+                            "version": 3,
+                            "semantic_edit": analysis.get("semantic_decisions", {}),
                             "correction": analysis.get("corrections", []),
                             "deletion_candidates": analysis.get("deletion_candidates", analysis.get("delete_ranges", [])),
                             "verified_deletions": analysis.get("applied_delete_ranges", []),
@@ -302,6 +323,10 @@ def main() -> int:
                                 if chunk.get("status") not in {"ai", "validated_local"}
                             ],
                             "quality_gate": quality_gate,
+                            "semantic_quality_status": analysis.get("semantic_quality_status", quality_gate.get("status")),
+                            "uncertain_operation_count": int(analysis.get("uncertain_operation_count", 0)),
+                            "asr_provider": raw_asr.get("_provider", "legacy_subtitle"),
+                            "asr_fallback_reason": raw_asr.get("_fallback_reason", ""),
                             "transcript_analysis": analysis.get("decision_traces", []),
                             "subtitle_layout": analysis.get("layout_decision", {}),
                             "content_title_analysis": content_title_analysis.get("decision_traces", []),
@@ -738,13 +763,14 @@ def _ai_removal_segments(
         confidence = float(operation.get("confidence", 0))
         ids = [str(item) for item in operation.get("token_ids", []) if str(item) in token_index]
         independent_review = operation.get("independent_review") or {}
+        semantic_compiled = str(analysis.get("pipeline_version") or "").startswith("semantic-edit-v1")
         if str(analysis.get("pipeline_version") or "").startswith("multistage-v") and not (
             independent_review.get("approved") is True
             and float(independent_review.get("confidence", 0)) >= 0.90
         ):
             skipped.append({**operation, "skip_reason": "independent_review_failed"})
             continue
-        if kind not in allowed_types or confidence < type_thresholds.get(kind, threshold) or not ids:
+        if kind not in allowed_types or (not semantic_compiled and confidence < type_thresholds.get(kind, threshold)) or not ids:
             skipped.append({**operation, "skip_reason": "policy_or_confidence"})
             continue
         indices = sorted({token_index[token_id] for token_id in ids})
@@ -772,9 +798,13 @@ def _ai_removal_segments(
                 "verification": {
                     "status": "verified",
                     "method": (
-                        "single_holistic_model_plus_structural_validation"
-                        if str(analysis.get("pipeline_version") or "").startswith("holistic-")
-                        else "independent_model_review_plus_deterministic_evidence"
+                        "semantic_edit_compiler"
+                        if semantic_compiled
+                        else (
+                            "single_holistic_model_plus_structural_validation"
+                            if str(analysis.get("pipeline_version") or "").startswith("holistic-")
+                            else "independent_model_review_plus_deterministic_evidence"
+                        )
                     ),
                     "candidate_confidence": confidence,
                     "review_confidence": float(independent_review.get("confidence", confidence)),
@@ -966,6 +996,10 @@ def _transcribe_cut_video_with_volcengine(
     words_per_line: int,
     max_lines: int,
     timeout: float,
+    asr_mode: str = "bigmodel_flash",
+    resource_id: str = DEFAULT_RESOURCE_ID,
+    boosting_table_id: str = "",
+    boosting_table_name: str = "",
 ) -> tuple[list[TimingSegment], dict]:
 
     appid = appid or os.environ.get("VOLC_APP_ID")
@@ -977,22 +1011,19 @@ def _transcribe_cut_video_with_volcengine(
 
     audio_path = tmp_dir / "volc_audio.wav"
     extract_wav(working_video, audio_path)
-    task_id = submit_audio(
-        audio_path=audio_path,
+    provider_result = transcribe_audio(
+        audio_path,
         appid=appid,
         token=token,
+        mode=asr_mode,
+        resource_id=resource_id,
+        boosting_table_id=boosting_table_id,
+        boosting_table_name=boosting_table_name,
         words_per_line=words_per_line,
         max_lines=max_lines,
-    )
-    result = query_until_done(
-        appid=appid,
-        token=token,
-        task_id=task_id,
-        blocking=1,
-        poll_interval=2.0,
         timeout=timeout,
     )
-    items = convert_utterances(result)
+    items = provider_result["items"]
     segments = [
         TimingSegment(
             start=float(item["start_ms"]) / 1000,
@@ -1003,6 +1034,10 @@ def _transcribe_cut_video_with_volcengine(
         for item in items
         if item.get("text")
     ]
+    result = dict(provider_result["response"])
+    result["_provider"] = provider_result["provider"]
+    result["_requested_provider"] = provider_result["requested_provider"]
+    result["_fallback_reason"] = provider_result["fallback_reason"]
     return segments, result
 
 
@@ -1012,12 +1047,42 @@ def _run_transcript_analysis(
     style: dict,
     width: int,
     height: int,
+    source_video: Path | None = None,
+    temporary_dir: Path | None = None,
 ) -> dict:
     if not args.llm_enabled:
         return {"status": "skipped", "reason": "disabled", "corrections": [], "break_hints": [], "allowed_breaks": [], "forbidden_breaks": [], "protected_spans": [], "repeat_candidates": [], "delete_ranges": [], "final_sentences": []}
     capacity = build_layout_capacity(style, width, height)
+    tokens = flatten_segment_tokens(segments)
+
+    def audio_evidence(operation: dict[str, Any]) -> dict[str, Any] | None:
+        if source_video is None or temporary_dir is None:
+            return None
+        source_indices = operation.get("source_indices") or []
+        if len(source_indices) != 2:
+            return None
+        start_i, end_i = int(source_indices[0]), int(source_indices[1])
+        if start_i < 0 or end_i >= len(tokens) or end_i < start_i:
+            return None
+        source_audio = temporary_dir / "volc_audio.wav"
+        if not source_audio.exists():
+            extract_wav(source_video, source_audio)
+        return recheck_audio_span(
+            source_audio,
+            temporary_dir / f"semantic-recheck-{start_i}-{end_i}.wav",
+            start_seconds=float(tokens[start_i].get("start", 0)),
+            end_seconds=float(tokens[end_i].get("end", 0)),
+            expected_text=str(operation.get("replacement") or ""),
+            appid=str(args.volc_appid or os.environ.get("VOLC_APP_ID") or ""),
+            token=str(args.volc_token or os.environ.get("VOLC_ACCESS_TOKEN") or ""),
+            resource_id=str(args.volc_resource_id or DEFAULT_RESOURCE_ID),
+            boosting_table_id=str(args.volc_boosting_table_id or ""),
+            boosting_table_name=str(args.volc_boosting_table_name or ""),
+            timeout=min(float(args.volc_timeout), 180.0),
+        )
+
     return analyze_transcript(
-        flatten_segment_tokens(segments),
+        tokens,
         base_url=str(args.llm_base_url or os.environ.get("AI_CUTTING_LLM_BASE_URL") or ""),
         model=str(args.llm_model or os.environ.get("AI_CUTTING_LLM_MODEL") or ""),
         api_key=str(os.environ.get("AI_CUTTING_LLM_API_KEY") or ""),
@@ -1027,6 +1092,10 @@ def _run_transcript_analysis(
         style=style,
         width=width,
         height=height,
+        fast_model=str(args.llm_fast_model or args.llm_model or os.environ.get("AI_CUTTING_LLM_MODEL") or ""),
+        reasoning_model=str(args.llm_reasoning_model or args.llm_fast_model or args.llm_model or ""),
+        business_terms=[line.strip() for line in str(args.business_terms or "").splitlines() if line.strip()],
+        audio_evidence_provider=audio_evidence,
     )
 
 
@@ -1102,7 +1171,8 @@ def _build_automatic_quality_gate(
             f"预设字体“{layout_capacity.get('font_family') or '未知字体'}”未安装，"
             "无法用最终渲染字体验证字幕宽度"
         )
-    if str(analysis.get("pipeline_version") or "").startswith("holistic-"):
+    semantic_pipeline = str(analysis.get("pipeline_version") or "").startswith("semantic-edit-v1")
+    if str(analysis.get("pipeline_version") or "").startswith("holistic-") or semantic_pipeline:
         if float(validation.get("caption_coverage", 0)) != 1.0:
             reasons.append("字幕没有完整覆盖全文 token")
         if int(validation.get("pixel_overflows", 0)):
@@ -1121,7 +1191,13 @@ def _build_automatic_quality_gate(
     ]
     if unverified:
         reasons.append(f"存在 {len(unverified)} 个未经双重验证的删除")
-    if str(analysis.get("pipeline_version") or "").startswith("holistic-") and analysis.get("skipped_delete_ranges"):
+    critical_uncertain = int(analysis.get("critical_uncertain_count", 0) or 0)
+    uncertain_count = int(analysis.get("uncertain_operation_count", 0) or 0)
+    if critical_uncertain:
+        reasons.append(f"存在 {critical_uncertain} 个关键语义操作缺少音频或独立复核证据")
+    elif uncertain_count:
+        warnings.append(f"有 {uncertain_count} 个低风险语义候选不确定，已保留原话生成安全成片")
+    if (str(analysis.get("pipeline_version") or "").startswith("holistic-") or semantic_pipeline) and analysis.get("skipped_delete_ranges"):
         skipped_count = len(analysis.get("skipped_delete_ranges", []))
         if validation.get("caption_coverage_basis") == "all_source_tokens_before_verified_deletion":
             warnings.append(f"有 {skipped_count} 个 AI 删除建议未通过本地安全门，已自动保留原文")
@@ -1144,7 +1220,7 @@ def _build_automatic_quality_gate(
     return {
         "version": 1,
         "passed": not reasons,
-        "status": "passed" if not reasons else "blocked",
+        "status": ("safe_output" if not reasons and uncertain_count else ("passed" if not reasons else "blocked")),
         "blocking_reasons": reasons,
         "warnings": warnings,
         "metrics": {

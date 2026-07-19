@@ -3535,6 +3535,28 @@ legend {
   border: 0;
 }
 
+.semantic-quality-summary {
+  margin-top: 14px;
+  overflow: hidden;
+}
+
+.semantic-quality-metrics {
+  display: flex;
+  flex-wrap: wrap;
+  margin: 0;
+  padding: 0 18px 16px;
+}
+
+.semantic-quality-metrics div {
+  flex: 1 1 150px;
+  min-width: 0;
+  padding: 12px 14px;
+  background: var(--surface-subtle, #f5f7fa);
+}
+
+.semantic-quality-metrics dt { color: var(--text-muted, #56647a); font-size: 12px; }
+.semantic-quality-metrics dd { margin: 5px 0 0; color: var(--text-strong, #132033); font-size: 16px; font-weight: 800; }
+
 .lab-body {
   background: #0b1220;
   color: #e5edf8;
@@ -3699,6 +3721,43 @@ legend {
   font: 12px/1.65 "Microsoft YaHei", "Segoe UI", sans-serif;
 }
 
+.lab-source-video {
+  width: 100%;
+  max-height: 240px;
+  margin-bottom: 10px;
+  background: #050914;
+  border-radius: 8px;
+  object-fit: contain;
+}
+
+.lab-prompt-tabs {
+  display: flex;
+  gap: 4px;
+  padding: 4px;
+  background: #0a1322;
+  border-radius: 8px;
+}
+
+.lab-prompt-tab {
+  flex: 1;
+  min-height: 44px;
+  padding: 0 9px;
+  color: #aebdd1;
+  background: transparent;
+  border: 0;
+  border-radius: 6px;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.lab-prompt-tab:hover { color: #e6eef9; background: #16243a; }
+.lab-prompt-tab.is-active { color: #eff6ff; background: #1e4f98; }
+.lab-prompt-tab:focus-visible { outline: 2px solid #60a5fa; outline-offset: 2px; }
+
+.lab-prompt-tabs + .lab-prompt-editor { margin-top: 8px; }
+
 .lab-prompt-editor:focus {
   outline: 2px solid #60a5fa;
   outline-offset: 1px;
@@ -3738,7 +3797,7 @@ legend {
 
 .lab-metrics {
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
+  grid-template-columns: repeat(3, 1fr);
   border: 1px solid #304158;
   border-radius: var(--radius-sm);
 }
@@ -3751,8 +3810,11 @@ legend {
 }
 
 .lab-metrics div + div { border-left: 1px solid #304158; }
+.lab-metrics div:nth-child(3n + 1) { border-left: 0; }
+.lab-metrics div:nth-child(n + 4) { border-top: 1px solid #304158; }
 .lab-metrics span { color: #8799b2; font-size: 10px; }
 .lab-metrics strong { color: #f1f5f9; font-size: 14px; }
+.lab-metrics small { color: #667a95; font-size: 9px; overflow-wrap: anywhere; }
 
 .lab-errors {
   margin-top: 10px;
@@ -3804,6 +3866,18 @@ legend {
   padding: 7px 9px;
   border-top: 1px solid #26364b;
 }
+
+button.lab-decision-row {
+  width: 100%;
+  min-height: 44px;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+button.lab-decision-row:hover { background: #18283d; }
+button.lab-decision-row:focus-visible { outline: 2px solid #60a5fa; outline-offset: -2px; }
 
 .lab-decision-row > span {
   align-self: start;

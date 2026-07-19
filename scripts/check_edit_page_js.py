@@ -142,7 +142,7 @@ def main() -> int:
         return 1
 
     failed = False
-    with tempfile.TemporaryDirectory(prefix="ai-cutting-edit-js-") as tmp:
+    with tempfile.TemporaryDirectory(prefix="ai-cutting-edit-js-", dir=ROOT / "jobs") as tmp:
         tmp_dir = Path(tmp)
         for index, script in enumerate(scripts, start=1):
             script_path = tmp_dir / f"edit-page-{index}.js"
