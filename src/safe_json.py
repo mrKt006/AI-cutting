@@ -26,12 +26,29 @@ def loads_json(text: str, source: str, *, repair_backslashes: bool = True) -> An
         raise RuntimeError(_json_error_message(source, text, exc)) from exc
 
 
-def read_json_file(path: Path, *, repair_backslashes: bool = True) -> Any:
-    return loads_json(
-        path.read_text(encoding="utf-8"),
-        str(path),
-        repair_backslashes=repair_backslashes,
-    )
+def read_json_file(
+    path: Path,
+    *,
+    repair_backslashes: bool = True,
+    retries: int = 8,
+    initial_delay: float = 0.025,
+) -> Any:
+    """Read JSON while tolerating short Windows antivirus/file-lock races."""
+    path = Path(path)
+    for attempt in range(max(1, retries)):
+        try:
+            text = path.read_text(encoding="utf-8")
+            break
+        except OSError as exc:
+            transient = (
+                isinstance(exc, PermissionError)
+                or exc.errno in {EACCES, EBUSY}
+                or getattr(exc, "winerror", None) in {5, 32}
+            )
+            if not transient or attempt + 1 >= max(1, retries):
+                raise
+            time.sleep(initial_delay * (2**attempt))
+    return loads_json(text, str(path), repair_backslashes=repair_backslashes)
 
 
 def write_text_atomic(

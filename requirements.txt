@@ -3,3 +3,4 @@ fastapi>=0.139
 uvicorn>=0.50
 python-multipart>=0.0.32
 pypinyin>=0.53
+jieba>=0.42.1

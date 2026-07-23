@@ -17,6 +17,7 @@ from disfluency import detect_repeated_utterances
 from ffmpeg_utils import media_duration, require_tool, video_size
 from make_cover import make_cover
 from llm_analysis import PROMPT_VERSION, analyze_transcript, apply_high_confidence_corrections
+from caption_planner import CAPTION_WINDOW_PROMPT_VERSION
 from semantic_edit import SEMANTIC_PROMPT_VERSION
 from make_subtitle import TimingSegment, make_cues_from_segmented_timings, write_ass, write_srt
 from render_video import burn_subtitles
@@ -54,10 +55,15 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--subtitle-source", choices=["volcengine"], default="volcengine", help="subtitle text source")
     parser.add_argument("--volc-appid", default=None, help="Volcengine APP ID, or env VOLC_APP_ID")
     parser.add_argument("--volc-token", default=None, help="Volcengine Access Token, or env VOLC_ACCESS_TOKEN")
+    parser.add_argument("--volc-api-key", default=None, help="Doubao Voice API Key, or env VOLC_API_KEY")
     parser.add_argument("--volc-words-per-line", type=int, default=15, help="Volc subtitle words_per_line parameter")
     parser.add_argument("--volc-max-lines", type=int, default=1, help="Volc subtitle max_lines parameter")
     parser.add_argument("--volc-timeout", type=float, default=600.0, help="max seconds to wait for Volcengine ASR")
-    parser.add_argument("--volc-asr-mode", choices=("bigmodel_flash", "legacy_subtitle"), default="bigmodel_flash")
+    parser.add_argument(
+        "--volc-asr-mode",
+        choices=("bigmodel_standard", "bigmodel_flash", "legacy_subtitle"),
+        default="bigmodel_standard",
+    )
     parser.add_argument("--volc-resource-id", default=DEFAULT_RESOURCE_ID)
     parser.add_argument("--volc-boosting-table-id", default="")
     parser.add_argument("--volc-boosting-table-name", default="")
@@ -66,6 +72,12 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--llm-model", default=None, help="OpenAI-compatible model name")
     parser.add_argument("--llm-fast-model", default=None, help="fast semantic candidate/review model")
     parser.add_argument("--llm-reasoning-model", default=None, help="reasoning model for disputed semantic operations")
+    parser.add_argument(
+        "--llm-protocol",
+        choices=("anchored-markdown-v2", "semantic-json-v1"),
+        default="anchored-markdown-v2",
+        help="AI-facing edit protocol",
+    )
     parser.add_argument("--business-terms", default="", help="newline-separated protected business terms")
     parser.add_argument("--llm-timeout", type=float, default=120.0, help="LLM request timeout")
     parser.add_argument("--output-profile", choices=("platform", "master", "legacy"), default="platform")
@@ -131,6 +143,7 @@ def main() -> int:
                     tmp_dir=Path(tmp),
                     appid=args.volc_appid,
                     token=args.volc_token,
+                    api_key=args.volc_api_key,
                     words_per_line=args.volc_words_per_line,
                     max_lines=args.volc_max_lines,
                     timeout=args.volc_timeout,
@@ -157,7 +170,7 @@ def main() -> int:
 
             analysis = _load_checkpoint(checkpoint_dir, "analysis")
             expected_analysis_prompt = (
-                f"{SEMANTIC_PROMPT_VERSION}+caption-plan-v1"
+                f"{SEMANTIC_PROMPT_VERSION}+{CAPTION_WINDOW_PROMPT_VERSION}"
                 if args.llm_fast_model
                 else PROMPT_VERSION
             )
@@ -993,10 +1006,11 @@ def _transcribe_cut_video_with_volcengine(
     tmp_dir: Path,
     appid: str | None,
     token: str | None,
+    api_key: str | None,
     words_per_line: int,
     max_lines: int,
     timeout: float,
-    asr_mode: str = "bigmodel_flash",
+    asr_mode: str = "bigmodel_standard",
     resource_id: str = DEFAULT_RESOURCE_ID,
     boosting_table_id: str = "",
     boosting_table_name: str = "",
@@ -1004,17 +1018,17 @@ def _transcribe_cut_video_with_volcengine(
 
     appid = appid or os.environ.get("VOLC_APP_ID")
     token = token or os.environ.get("VOLC_ACCESS_TOKEN")
-    if not appid:
-        raise RuntimeError("Missing Volcengine APP ID. Set VOLC_APP_ID or pass --volc-appid")
-    if not token:
-        raise RuntimeError("Missing Volcengine Access Token. Set VOLC_ACCESS_TOKEN or pass --volc-token")
+    api_key = api_key or os.environ.get("VOLC_API_KEY")
+    if not api_key and (not appid or not token):
+        raise RuntimeError("请配置豆包语音 API Key，或旧版 APP ID + Access Token")
 
     audio_path = tmp_dir / "volc_audio.wav"
     extract_wav(working_video, audio_path)
     provider_result = transcribe_audio(
         audio_path,
-        appid=appid,
-        token=token,
+        appid=appid or "",
+        token=token or "",
+        api_key=api_key or "",
         mode=asr_mode,
         resource_id=resource_id,
         boosting_table_id=boosting_table_id,
@@ -1075,6 +1089,8 @@ def _run_transcript_analysis(
             expected_text=str(operation.get("replacement") or ""),
             appid=str(args.volc_appid or os.environ.get("VOLC_APP_ID") or ""),
             token=str(args.volc_token or os.environ.get("VOLC_ACCESS_TOKEN") or ""),
+            api_key=str(args.volc_api_key or os.environ.get("VOLC_API_KEY") or ""),
+            mode=str(args.volc_asr_mode or "bigmodel_standard"),
             resource_id=str(args.volc_resource_id or DEFAULT_RESOURCE_ID),
             boosting_table_id=str(args.volc_boosting_table_id or ""),
             boosting_table_name=str(args.volc_boosting_table_name or ""),
@@ -1094,6 +1110,7 @@ def _run_transcript_analysis(
         height=height,
         fast_model=str(args.llm_fast_model or args.llm_model or os.environ.get("AI_CUTTING_LLM_MODEL") or ""),
         reasoning_model=str(args.llm_reasoning_model or args.llm_fast_model or args.llm_model or ""),
+        protocol=str(args.llm_protocol or "anchored-markdown-v2"),
         business_terms=[line.strip() for line in str(args.business_terms or "").splitlines() if line.strip()],
         audio_evidence_provider=audio_evidence,
     )

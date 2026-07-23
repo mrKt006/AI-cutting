@@ -20,7 +20,8 @@ ffprobe -version
 
 ## 火山识别失败
 
-- 确认设置页填写的是录音文件识别服务对应的 APP ID 和 Access Token。
+- 标准版 2.0 的资源 ID 为 `volc.seedasr.auc`。旧版控制台使用当前应用的 APP ID 和 Access Token；新版控制台使用 API Key。
+- 如果出现 `requested resource not granted`，先检查服务列表“服务开通”一列是否仍显示可点击的“开通”，并确认凭证属于开通该服务的同一个应用。
 - 确认服务已开通且仍有可用时长。
 - 代理环境下先确认终端可以访问 `openspeech.bytedance.com`。
 - 失败任务的技术日志不会显示完整 Token；具体 Python 调用栈保存在任务目录的 `debug_traceback_*.txt`。

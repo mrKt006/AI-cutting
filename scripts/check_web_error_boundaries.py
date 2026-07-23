@@ -5,6 +5,7 @@ import os
 import sys
 import warnings
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest.mock import patch
 
@@ -482,6 +483,14 @@ def main() -> int:
         zip_path = _build_job_zip(pause_job_dir, pack_retry_job["params"]["items"])
         if not zip_path.is_file() or zip_path.with_name(f".{zip_path.name}.tmp").exists():
             print("Atomic output package check failed.")
+            return 1
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            concurrent_packages = list(executor.map(
+                lambda _: _build_job_zip(pause_job_dir, pack_retry_job["params"]["items"]),
+                range(2),
+            ))
+        if not all(path.is_file() for path in concurrent_packages) or list(zip_path.parent.glob(f".{zip_path.name}.*.tmp")):
+            print("Concurrent output package check failed.")
             return 1
         usage_work = pause_job_dir / "work" / "001"
         usage_work.mkdir(parents=True, exist_ok=True)

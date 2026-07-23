@@ -8,6 +8,14 @@ from pathlib import Path
 from typing import Any, Iterable
 
 
+MAX_AUTO_CAPTION_CHARACTERS = 11
+
+
+def visible_caption_character_count(text: str) -> int:
+    """Count rendered characters; whitespace does not consume the text quota."""
+    return len(re.sub(r"\s+", "", str(text or "")))
+
+
 @dataclass(frozen=True)
 class LayoutContext:
     width: int
@@ -92,21 +100,22 @@ def build_layout_capacity(style: dict[str, Any], width: int, height: int) -> dic
     # Physical fit is not the same as comfortable reading. A wide landscape
     # frame can hold 30+ Chinese glyphs, but a short-video subtitle should not
     # become an entire paragraph merely because the pixels allow it.
-    recommended_units = min(physical_recommended_units, 14)
-    absolute_units = min(physical_absolute_units, 16)
+    recommended_units = min(physical_recommended_units, MAX_AUTO_CAPTION_CHARACTERS)
+    absolute_units = min(physical_absolute_units, MAX_AUTO_CAPTION_CHARACTERS)
     effective_comfort_width = (
         context.comfort_width
-        if physical_recommended_units <= 14
+        if physical_recommended_units <= MAX_AUTO_CAPTION_CHARACTERS
         else min(context.comfort_width, fixed_effects + glyph_width * recommended_units)
     )
     effective_hard_width = (
         context.hard_width
-        if physical_absolute_units <= 16
+        if physical_absolute_units <= MAX_AUTO_CAPTION_CHARACTERS
         else min(context.hard_width, fixed_effects + glyph_width * absolute_units)
     )
     return {
         "recommended_max_units": recommended_units,
         "absolute_max_units": absolute_units,
+        "hard_max_characters": MAX_AUTO_CAPTION_CHARACTERS,
         "physical_recommended_max_units": physical_recommended_units,
         "physical_absolute_max_units": physical_absolute_units,
         "hard_width_px": round(effective_hard_width, 1),
@@ -119,7 +128,7 @@ def build_layout_capacity(style: dict[str, Any], width: int, height: int) -> dic
         "resolved_font_path": context.font_path,
         "font_fallback": context.font_fallback,
         "font_size": int(context.font_size),
-        "unit_rule": "中文=1，英文/数字按实际字体计量；推荐最多14单位、绝对最多16单位，同时不得超过真实像素安全区",
+        "unit_rule": "自动正文字幕最多11个可见字符；同时必须满足当前字体与预设的真实像素安全区",
     }
 
 

@@ -10,6 +10,7 @@ import time
 import unicodedata
 import urllib.error
 import urllib.request
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import urlsplit
@@ -22,9 +23,35 @@ from anchored_edit_plan import (
     build_anchored_request,
     normalize_anchored_plan,
 )
+from caption_planner import (
+    CAPTION_WINDOW_PROMPT_VERSION,
+    CAPTION_WINDOW_VERSION,
+    apply_caption_sequence_repairs,
+    detect_caption_sequence_risks,
+    merge_caption_plans,
+    plan_caption_windows,
+    repair_caption_sequence,
+)
+from markdown_edit import (
+    CAPTION_MARKDOWN_PROMPT,
+    MARKDOWN_CAPTION_PROMPT_VERSION,
+    MARKDOWN_PROTOCOL_VERSION,
+    MARKDOWN_SEMANTIC_PROMPT_VERSION,
+    SEMANTIC_MARKDOWN_PROMPT,
+    build_markdown_lines,
+    call_markdown_model,
+    markdown_source,
+    parse_caption_markdown,
+    parse_semantic_markdown,
+)
 from semantic_edit import SEMANTIC_EDIT_VERSION, SEMANTIC_PROMPT_VERSION, analyze_semantic_edits
 from safe_json import loads_json
-from subtitle_layout import build_layout_context, measure_text
+from subtitle_layout import (
+    MAX_AUTO_CAPTION_CHARACTERS,
+    build_layout_context,
+    measure_text,
+    visible_caption_character_count,
+)
 
 
 PROMPT_VERSION = "2026-07-19-anchored-edit-plan-experiment-v3"
@@ -32,10 +59,418 @@ SEMANTIC_SCHEMA_VERSION = "semantic-index-ranges-v1"
 SCHEMA_VERSION = "ai-cutting-decisions-v1"
 
 DEFAULT_PROTECTED_TERMS = (
-    "产品信息", "获客体系", "获客系统", "企业微信", "视频号", "左上角", "左下角",
+    "产品信息", "获客体系", "获客系统", "获客视频", "企业微信", "视频号", "左上角", "左下角",
     "人工智能", "数字分身", "知识库", "短视频", "精准客户", "精准客资",
     "美甲美睫店", "美甲美睫", "纹绣院长", "纹绣老师", "人事专员",
+    "AI获客落地", "AI获客系统", "爆款视频", "北上广深", "只需要", "你点一下试试看",
 )
+
+# Dictionary-only Jieba intentionally avoids HMM hallucinations, but that also
+# leaves common result/directional compounds split in punctuationless ASR
+# text ("意识 / 到", "考虑 / 到").  These are ordinary lexical units rather
+# than product-specific exceptions.  They only protect a caption boundary;
+# they never change transcript text or create a semantic break.
+COMMON_LEXICAL_COMPOUNDS = (
+    "意识到", "考虑到", "注意到", "观察到", "认识到", "发现到",
+    "想到", "看到", "听到", "遇到", "做到", "得到", "达到", "找到",
+    "学到", "说到", "提到", "谈到", "用到", "涉及到", "感受到",
+)
+
+DEPENDENCY_LEFT_TAILS = frozenset(
+    "的地得而但并且把将被让给跟和与或在从向对为因如若是没未"
+)
+
+# These predicates/covers are not forbidden words.  They are protected only
+# when an AI boundary lands immediately after them while more source text
+# follows.  In that position the next phrase normally fills a required slot,
+# so the boundary is structurally unsafe even if a pause or ASR utterance
+# boundary exists.
+DEPENDENCY_LEFT_WORDS = (
+    "使用", "找到", "告诉", "提供", "帮助", "需要", "包括", "选择", "跑通了",
+    "解决", "搭建", "变成", "成为", "进行", "交给", "批量",
+    "完全", "根本", "完全不", "根本不", "还不", "并不", "非常", "特别",
+    "已经", "正在", "愿意", "感觉", "真正",
+    "可以", "能够", "才能", "应该", "必须", "最好", "最该", "该", "想要", "很有", "会很有",
+    "没有", "如果", "有时候", "还", "都", "就",
+    "找", "用", "做", "买", "挂载",
+)
+
+DEPENDENCY_CLOSED_SUFFIXES = (
+    "落地", "在地", "当地", "实地", "彻底", "目的", "标的", "土地", "场地", "阵地",
+    "基地", "外地", "本地", "异地", "原地", "各地", "两地",
+    "获得", "取得", "赢得", "值得", "记得", "舍得", "觉得",
+    # A topic plus “都是” is a readable predictive frame even when the
+    # following caption supplies the predicate: “每一步都是 / 稳扎稳打…”.
+    "都是",
+    # These discourse markers do not end in a dependency character and are
+    # therefore harmless here.  Do not whitelist “但是/可是”: leaving either
+    # at the end of a subtitle is an unfinished contrast frame.
+    "不过", "所以", "因此", "然后", "其实",
+)
+
+# A complete modal/instruction frame may hand its object to a following
+# ba/jiang construction.  The left side is independently understandable in
+# short-form captions ("你只需要 / 把资料发来"), even though the final word
+# would normally be treated as an open transitive predicate.
+MODAL_BA_BOUNDARY_SUFFIXES = (
+    "只需要", "只需", "需要", "可以", "应该", "必须", "最好", "能够", "能",
+)
+
+
+def _is_modal_ba_boundary(left_context: str, right_prefix: str) -> bool:
+    stripped_left = left_context.strip()
+    stripped_right = right_prefix.strip()
+    return stripped_right.startswith(("把", "将")) and any(
+        stripped_left.endswith(suffix) for suffix in MODAL_BA_BOUNDARY_SUFFIXES
+    )
+
+
+def _is_adverbial_ba_boundary(left_context: str, right_prefix: str) -> bool:
+    """Allow a complete manner phrase before a ba/jiang construction.
+
+    Punctuationless ASR often writes the spoken *de* in an AABB adverb as 的
+    rather than 地.  “颤颤巍巍的 / 把辞职信交给领导” is still a readable
+    subtitle boundary; rejecting it forces a split inside the four-character
+    adverb or the following noun phrase.
+    """
+    left = left_context.strip()
+    right = right_prefix.strip()
+    return bool(
+        right.startswith(("把", "将"))
+        and re.search(r"(.)(?:\1)(.)(?:\2)[的地]$", left)
+    )
+
+
+def _is_locative_posture_boundary(left_context: str, right_prefix: str) -> bool:
+    """Allow a complete speaker/posture frame before a long location phrase."""
+    left = left_context.strip()
+    right = right_prefix.strip()
+    return bool(
+        right
+        and right[:1] not in {"的", "地", "得", "了", "过", "着"}
+        and re.search(
+            r"(?:我|你|您|他|她|它|我们|你们|他们|她们|它们)(?:正|就|还|一直)?"
+            r"(?:坐|站|躺|待|住|停|落|工作|生活)在$",
+            left,
+        )
+    )
+
+
+def _is_topic_is_boundary(left_context: str, right_prefix: str) -> bool:
+    """Allow a complete “X 也是” topic before a new temporal clause.
+
+    A blanket rule treating final “是” as open is useful for ordinary copular
+    predicates, but it incorrectly glued “而我也是 / 之前的工作……” together.
+    This bounded discourse frame is independently understandable on the left.
+    """
+    return bool(
+        re.search(r"(?:我|你|他|她|它|我们|你们|他们|她们)也是$", left_context.strip())
+        and right_prefix.strip().startswith(("之前", "现在", "后来", "当时", "原来", "曾经"))
+    )
+
+
+def _is_nominalized_de_boundary(left_context: str, right_prefix: str) -> bool:
+    """Recognize a completed nominalized action before an explicit new topic."""
+    return bool(
+        re.search(r"(?:来|去|过来|过去|走过来|走过去)的$", left_context.strip())
+        and right_prefix.strip().startswith((
+            "我", "你", "他", "她", "它", "我们", "你们", "他们", "她们",
+            "很多人", "有人", "大家", "人们",
+        ))
+    )
+
+
+def _is_sentence_final_de_boundary(left_context: str, right_prefix: str) -> bool:
+    """Recognize sentence-final 的 before a new explicit discourse unit."""
+    left = left_context.strip()
+    right = right_prefix.strip()
+    return bool(
+        re.search(r"是[^的]{1,14}的$", left)
+        and right.startswith((
+            "我", "你", "您", "他", "她", "它", "我们", "你们", "他们", "她们",
+            "其实", "但是", "不过", "所以", "然后", "后来", "当时",
+        ))
+    )
+
+
+def _is_open_condition_subject_boundary(left_context: str) -> bool:
+    """Keep a conditional marker and its subject attached to its predicate."""
+    return bool(re.search(
+        r"(?:如果|假如|要是)(?:我|你|您|他|她|它|我们|你们|他们|她们)$",
+        left_context.strip(),
+    ))
+
+
+def _is_time_enumeration_boundary(left_context: str, right_prefix: str) -> bool:
+    """Allow a break between complete adjacent year-duration items."""
+    return bool(
+        re.search(r"[零〇一二三四五六七八九十百千万两0-9]+年$", left_context.strip())
+        and re.match(r"[零〇一二三四五六七八九十百千万两0-9]+年", right_prefix.strip())
+    )
+
+
+def _is_early_condition_time_boundary(left_context: str, right_prefix: str) -> bool:
+    """Reject a split after only the first item of a conditional time list."""
+    left = left_context.strip()
+    return bool(
+        _is_time_enumeration_boundary(left, right_prefix)
+        and any(marker in left for marker in ("如果", "假如", "要是"))
+        and left.count("年") == 1
+    )
+
+
+def _is_open_time_range_boundary(left_context: str, right_prefix: str) -> bool:
+    """Reject a split after the connector in “从2019年到 / 2021年”."""
+    return bool(
+        re.search(r"(?:从|自)(?:19|20)?\d{2}年到$", left_context.strip())
+        and re.match(r"(?:19|20)?\d{2}年", right_prefix.strip())
+    )
+
+
+def _is_choice_frame_boundary(left_context: str, right_prefix: str) -> bool:
+    """Allow a length-forced split after a complete contrast/choice frame.
+
+    “但是我并没有选择 / 北上广深” already tells the viewer which relation is
+    being asserted, while the next caption supplies a self-contained option.
+    This is deliberately narrower than allowing arbitrary verb/object splits
+    such as “你的服务告诉 / AI”.
+    """
+    left = left_context.strip()
+    right = right_prefix.strip()
+    if re.search(r"(?:并没有|没有|并未|未|不曾|没有去)选择$", left):
+        return any(right.casefold().startswith(term.casefold()) for term in DEFAULT_PROTECTED_TERMS)
+    return bool(left.endswith("而是选择") and re.match(r"(?:19|20)\d{2}年", right))
+
+
+def _is_open_time_modifier_boundary(left_context: str, right_prefix: str) -> bool:
+    """Keep a year attached to the predicate/attributive phrase it introduces."""
+    return bool(
+        re.search(r"(?:选择|在|于|从|到)(?:19|20)\d{2}年$", left_context.strip())
+        and right_prefix.strip().startswith(("就", "曾", "已经", "开始", "来", "去", "进入", "成立"))
+    )
+
+
+def _is_pronoun_time_modifier_boundary(left_context: str, right_prefix: str) -> bool:
+    """Keep a possessor with an immediately following age/time modifier.
+
+    Punctuationless speech commonly omits the possessive 的 in phrases such as
+    “你7岁时的梦想”. A boundary after “你” leaves an orphan pronoun and turns
+    the age phrase into the wrong subject.
+    """
+    return bool(
+        re.search(r"(?:我|你|您|他|她|它|我们|你们|他们|她们|它们)$", left_context.strip())
+        and re.match(
+            r"[零〇一二三四五六七八九十百千万两0-9]+(?:岁|年|个月|月|天)"
+            r"(?:(?:时|时候|以前|以后|之前|之后|前|后))?(?:的|想|做|去|来|开始|已经|还|就)",
+            right_prefix.strip(),
+        )
+    )
+
+
+def _is_domain_direction_boundary(left_context: str, right_prefix: str) -> bool:
+    """Keep a field/domain head attached to its “方向” suffix."""
+    return bool(
+        right_prefix.strip().startswith("方向")
+        and re.search(
+            r"(?:工程|技术|设计|研究|管理|教育|传播|金融|法律|医学|艺术|市场|产品|业务|专业|学科)$",
+            left_context.strip(),
+        )
+    )
+
+
+def _is_pronoun_attributive_boundary(left_context: str, right_prefix: str) -> bool:
+    """Keep a pronoun attached to the attributive phrase of its noun."""
+    return bool(
+        re.search(r"(?:我|你|您|他|她|它|我们|你们|他们|她们|它们)$", left_context.strip())
+        and re.match(r"(?:最|更|真正|自己|特别|非常|唯一).{0,4}的", right_prefix.strip())
+    )
+
+
+def _is_open_adverb_chain_boundary(left_context: str, right_prefix: str) -> bool:
+    """Keep stacked certainty/obligation adverbs with their final predicate."""
+    return bool(
+        re.search(r"(?:必定|一定|肯定|绝对|务必|必须)$", left_context.strip())
+        and right_prefix.strip().startswith(("一定", "必须", "要", "会", "能", "得", "应该"))
+    )
+
+
+def _is_repeated_predicate_clause_boundary(left_context: str, right_prefix: str) -> bool:
+    """Recognize a completed clause followed by a repeated-predicate clause.
+
+    Example shape: “做了三年的项目 / 做的都是……”. The repeated verb starts
+    the explanation; breaking later at “做的都是 / 项目” strands its object.
+    """
+    right = right_prefix.strip()
+    match = re.match(r"([\u4e00-\u9fff]{1,2})的(?:都|就|也)?是", right)
+    if not match:
+        return False
+    predicate = match.group(1)
+    left = left_context.strip()
+    return bool(
+        re.search(re.escape(predicate) + r"(?:了|过).{1,10}$", left)
+        and not left.endswith(("的", "地", "得", "把", "将", "被", "让"))
+    )
+
+
+def _is_open_quantity_head_boundary(left_context: str) -> bool:
+    """Reject preposition + number/classifier without its head noun."""
+    return bool(re.search(
+        r"(?:从|由|在|向|跟|(?<!找)到)[零〇一二三四五六七八九十百千万两0-9]+"
+        r"(?:个|位|条|家|种|套|台|份|次|件|片|张|座|本|辆)$",
+        left_context.strip(),
+    ))
+
+
+def _is_split_numeric_unit_boundary(left_context: str, right_prefix: str) -> bool:
+    """Keep a numeral and its following time/measurement head together."""
+    return bool(
+        re.search(
+            r"[零〇一二三四五六七八九十百千万亿两0-9]+(?:个|多|余)?$",
+            left_context.strip(),
+        )
+        and right_prefix.strip().startswith((
+            "年", "个月", "月", "天", "小时", "分钟", "秒", "岁", "元", "块",
+            "万", "亿", "家", "位", "名", "条", "次", "套", "台", "份", "斤",
+            "米", "公里", "平方米", "%", "％",
+        ))
+    )
+
+
+def _is_open_because_subject_boundary(left_context: str, right_prefix: str) -> bool:
+    """Keep “因为 + cause subject” with the predicate that explains it."""
+    left = left_context.strip()
+    match = re.search(r"因为([^因为]{1,8})$", left)
+    if match and re.search(
+        r"(?:我|你|他|她|它|我们|你们|他们|她们|很多人|有人|大家|人们)$",
+        left[: match.start()],
+    ):
+        # Here “因为 + noun” is an adverbial after an explicit subject:
+        # “很多人因为疫情 / 改变了……”.  The left side already establishes a
+        # useful subject/cause frame and may be split when width requires it.
+        return False
+    return bool(
+        match
+        and right_prefix.strip().startswith((
+            "是", "有", "让", "使", "给", "教", "带", "改变", "帮助", "提供", "告诉", "成为",
+        ))
+    )
+
+
+def _is_open_causative_subject_boundary(left_context: str) -> bool:
+    """Keep a causative subject with the predicate it controls."""
+    return bool(re.search(
+        r"(?:让|使|叫)(?:我|你|他|她|它|我们|你们|他们|她们|AI)$",
+        left_context.strip(),
+        re.IGNORECASE,
+    ))
+
+
+def _has_open_transitive_aspect_tail(left_context: str, right_prefix: str) -> bool:
+    """Protect a following nominal object after a transitive predicate.
+
+    In punctuationless ASR, a pause after “改变了” or “封锁住了” does not make
+    the following “他们的一生 / 我们赚钱的动力” a new subject.  This is a small
+    grammatical verb-class check, not a semantic boundary generator.
+    """
+    if not re.search(
+        r"(?:改变|影响|帮助|告诉|提供|选择|找到|使用|解决|封锁|封锁住|教会|给予|让|问|"
+        r"采访|联系|添加|打开|看到|刷到|带来|获得|失去|拥有|认识|支持|服务|管理|"
+        r"经营|完成|生成|实现|重塑|交给)(?:住|到|好|完|上|下|出|开|成)?了?$",
+        left_context.strip(),
+    ):
+        return False
+    right = right_prefix.strip()
+    if not right:
+        return False
+    # An explicit finite marker after the pronoun signals a genuinely new
+    # clause (“他们也……”) rather than a nominal object (“他们的一生”).
+    finite_subject = re.match(
+        r"(?:我|你|他|她|它|我们|你们|他们|她们)(?:也|都|会|能|要|想|已经|正在|却|不|没|是)",
+        right,
+    )
+    return finite_subject is None
+
+
+def _has_open_dependency_tail(text: str) -> bool:
+    stripped = text.strip()
+    if not stripped or stripped[-1] not in DEPENDENCY_LEFT_TAILS:
+        return False
+    if stripped.endswith("的") and re.search(
+        r"(?:想要|需要|喜欢|选择|希望|应该|可以|值得|说|做|找|用)的$", stripped
+    ):
+        # A nominalized verb phrase is already a complete noun phrase. Treating
+        # every final 的 as attributive joins the next clause to the wrong
+        # subject, e.g. “我想要的 / 在深圳待过”.
+        return False
+    return not any(stripped.endswith(word) for word in DEPENDENCY_CLOSED_SUFFIXES)
+
+
+@lru_cache(maxsize=1)
+def _jieba_tokenizer() -> Any:
+    import jieba
+
+    # Explicit protected terms are matched separately below. Injecting them
+    # into Jieba changes unrelated global tokenization paths; a long term such
+    # as "你点一下试试看" can make Jieba invent "通点" in a different phrase.
+    return jieba.Tokenizer()
+
+
+def _lexical_protected_breaks(pieces: list[str]) -> tuple[set[int], str]:
+    """Return token boundaries that fall inside a Chinese/ASCII word.
+
+    DeepSeek boundaries remain the semantic authority.  This local lexical
+    layer only prevents a physical-width fallback from cutting through a word.
+    """
+    full_text = "".join(pieces)
+    char_to_token = [token_index for token_index, piece in enumerate(pieces) for _ in piece]
+    protected: set[int] = set()
+
+    def protect_span(char_start: int, char_end_exclusive: int) -> None:
+        if char_start < 0 or char_end_exclusive - char_start <= 1 or char_end_exclusive > len(char_to_token):
+            return
+        first_token = char_to_token[char_start]
+        last_token = char_to_token[char_end_exclusive - 1]
+        protected.update(range(first_token, last_token))
+
+    folded = full_text.casefold()
+    for term in (*DEFAULT_PROTECTED_TERMS, *COMMON_LEXICAL_COMPOUNDS):
+        search_from = 0
+        while True:
+            found = folded.find(term.casefold(), search_from)
+            if found < 0:
+                break
+            protect_span(found, found + len(term))
+            search_from = found + max(1, len(term))
+
+    source = "business_lexicon"
+    try:
+        tokenizer = _jieba_tokenizer()
+        # HMM can invent compounds in punctuationless ASR text (for example
+        # treating "跑通点" as one word), which vetoes the correct action
+        # boundary "怎么跑通 / 点左下角". Dictionary-only segmentation is
+        # deterministic and leaves unknown combinations to the AI.
+        for word, char_start, char_end in tokenizer.tokenize(full_text, mode="default", HMM=False):
+            if len(word.strip()) > 1 and any(character.isalnum() for character in word):
+                protect_span(int(char_start), int(char_end))
+        source = "jieba"
+    except (ImportError, OSError, ValueError):
+        # Installation and old-job compatibility remain deterministic.  The
+        # explicit business lexicon still protects critical product phrases.
+        pass
+
+    # Two separately timed, identical ASCII tokens may be two grammatical
+    # occurrences ("告诉 AI，AI 能……"). Jieba sees the concatenated text as one
+    # word, but the ASR token boundary is real and safe for a caption break.
+    for index in range(len(pieces) - 1):
+        left = pieces[index].strip()
+        right = pieces[index + 1].strip()
+        if (
+            left
+            and left.casefold() == right.casefold()
+            and re.fullmatch(r"[A-Za-z][A-Za-z0-9._+-]*", left)
+        ):
+            protected.discard(index)
+    return protected, source
 
 
 LEGACY_HOLISTIC_PROMPT = """你是中文短视频口播的自动剪辑与字幕导演。一次性阅读输入中的完整逐字稿，统一完成纠错、删词候选和最终字幕断句。
@@ -282,6 +717,7 @@ def analyze_transcript(
     business_terms: list[str] | None = None,
     audio_evidence_provider: Callable[[dict[str, Any]], dict[str, Any] | None] | None = None,
     semantic_prompts: dict[str, str] | None = None,
+    protocol: str = "semantic-json-v1",
 ) -> dict[str, Any]:
     effective_model = str(model or fast_model or "").strip()
     if not base_url or not effective_model or not api_key or not tokens:
@@ -292,6 +728,22 @@ def analyze_transcript(
     physical_request, validation_tokens = build_holistic_request(
         tokens, layout=layout, style=style, width=width, height=height
     )
+    if fast_model and protocol == MARKDOWN_PROTOCOL_VERSION:
+        return _analyze_anchored_markdown(
+            validation_tokens,
+            base_url=base_url,
+            api_key=api_key,
+            fast_model=fast_model,
+            reasoning_model=reasoning_model or fast_model,
+            timeout=timeout,
+            layout=layout,
+            style=style,
+            width=width,
+            height=height,
+            include_debug=include_debug,
+            semantic_prompts=semantic_prompts or {},
+            cache_dir=cache_dir,
+        )
     if fast_model:
         return _analyze_semantic_then_caption(
             validation_tokens,
@@ -486,6 +938,371 @@ def _request_holistic_analysis(
     return failed
 
 
+def _analyze_anchored_markdown(
+    tokens: list[dict[str, Any]],
+    *,
+    base_url: str,
+    api_key: str,
+    fast_model: str,
+    reasoning_model: str,
+    timeout: float,
+    layout: dict[str, Any] | None,
+    style: dict[str, Any] | None,
+    width: int | None,
+    height: int | None,
+    include_debug: bool,
+    semantic_prompts: dict[str, str],
+    cache_dir: str | Path | None,
+) -> dict[str, Any]:
+    started = time.perf_counter()
+    semantic_trace: dict[str, Any] = {}
+    caption_trace: dict[str, Any] = {}
+    try:
+        semantic_lines = build_markdown_lines(
+            tokens,
+            prefix="M",
+            max_characters=120,
+            pause_marker_ms=80,
+            split_on_utterance=False,
+            split_on_long_pause=True,
+            pause_split_ms=300,
+            min_characters_before_pause_break=48,
+        )
+        semantic_prompt = str(
+            semantic_prompts.get("markdown_semantic") or SEMANTIC_MARKDOWN_PROMPT
+        )
+        semantic_source = (
+            "以下是完整口播。请逐行返回带标记文案：\n"
+            + markdown_source(semantic_lines)
+        )
+        semantic_cache_key = _cache_key(
+            f"{MARKDOWN_SEMANTIC_PROMPT_VERSION}:intermediate",
+            reasoning_model or fast_model,
+            {"system_prompt": semantic_prompt, "source_text": semantic_source},
+        )
+        cached_semantic = _read_cache(cache_dir, semantic_cache_key)
+        if cached_semantic is not None:
+            semantic_raw = str(cached_semantic.get("raw_response") or "")
+            semantic_markup = (
+                cached_semantic.get("semantic_markup")
+                if isinstance(cached_semantic.get("semantic_markup"), dict)
+                else parse_semantic_markdown(semantic_raw, semantic_lines, tokens)
+            )
+            semantic_trace = {
+                "stage": "语义编辑",
+                "model": reasoning_model or fast_model,
+                "latency_ms": 0,
+                "usage": _empty_usage(),
+                "raw_response": semantic_raw,
+                "finish_reason": "cache",
+                "attempt_count": 0,
+                "request_attempts": [],
+                "empty_response_retries": 0,
+                "cache_hit": True,
+            }
+        else:
+            semantic_raw, semantic_trace = call_markdown_model(
+                base_url,
+                api_key=api_key,
+                model=reasoning_model or fast_model,
+                system_prompt=semantic_prompt,
+                source_text=semantic_source,
+                timeout=timeout,
+                reasoning_effort="medium",
+                stage="语义编辑",
+                empty_retries=1,
+            )
+            semantic_markup = parse_semantic_markdown(
+                semantic_raw, semantic_lines, tokens
+            )
+            _write_cache(
+                cache_dir,
+                semantic_cache_key,
+                {
+                    "status": "ok",
+                    "raw_response": semantic_raw,
+                    "semantic_markup": semantic_markup,
+                    "prompt_version": MARKDOWN_SEMANTIC_PROMPT_VERSION,
+                    "model": reasoning_model or fast_model,
+                },
+            )
+        deletions = list(semantic_markup.get("deletions") or [])
+        corrections = list(semantic_markup.get("corrections") or [])
+        deleted_ids = {
+            str(token_id)
+            for row in deletions
+            for token_id in row.get("token_ids", [])
+        }
+        correction_text_by_id = {
+            str(token_id): str(replacement)
+            for row in corrections
+            for token_id, replacement in zip(
+                row.get("token_ids", []),
+                row.get("replacement_token_texts", []),
+                strict=False,
+            )
+        }
+        retained: list[dict[str, Any]] = []
+        for token in tokens:
+            token_id = str(token.get("id") or "")
+            if token_id in deleted_ids:
+                continue
+            copied = dict(token)
+            if token_id in correction_text_by_id:
+                copied["text"] = correction_text_by_id[token_id]
+            if str(copied.get("text") or ""):
+                retained.append(copied)
+        if not retained:
+            raise ValueError("Markdown 语义编辑后没有可保留 token")
+
+        physical, caption_tokens = build_holistic_request(
+            retained, layout=layout, style=style, width=width, height=height
+        )
+        request_input = build_anchored_request(physical, caption_tokens)
+        caption_lines = build_markdown_lines(
+            caption_tokens, prefix="C", max_characters=44, pause_marker_ms=80
+        )
+        caption_source = (
+            "以下是已经清理的完整口播。请逐行插入最终字幕边界：\n"
+            + markdown_source(caption_lines)
+        )
+        caption_raw, caption_trace = call_markdown_model(
+            base_url,
+            api_key=api_key,
+            model=fast_model or reasoning_model,
+            system_prompt=str(
+                semantic_prompts.get("markdown_caption") or CAPTION_MARKDOWN_PROMPT
+            ),
+            source_text=caption_source,
+            timeout=timeout,
+            reasoning_effort="disabled",
+            stage="字幕断句",
+            empty_retries=1,
+        )
+        caption_markup = parse_caption_markdown(caption_raw, caption_lines, caption_tokens)
+        caption_ends = [
+            int(value)
+            for value in caption_markup.get("caption_ends", [])
+            if 0 <= int(value) < len(caption_tokens) - 1
+        ]
+        caption_plan = {
+            "corrections": [],
+            "deletions": [],
+            "caption_ends": [*caption_ends, len(caption_tokens) - 1],
+            "allowed_breaks": [
+                {
+                    "after_i": value,
+                    "grade": "mandatory",
+                    "score": 4.0,
+                    "reason": "Markdown 字幕导演最终边界",
+                }
+                for value in caption_ends
+            ],
+        }
+        caption_result = _materialize_holistic_index_result(
+            caption_plan,
+            caption_tokens,
+            request_input.get("layout") or {},
+            style=style,
+            width=width,
+            height=height,
+            allow_local_pixel_repair=True,
+        )
+        caption_result.update(
+            {
+                "status": "ok",
+                "pipeline_version": MARKDOWN_PROTOCOL_VERSION,
+                "prompt_version": MARKDOWN_CAPTION_PROMPT_VERSION,
+                "line_failures": caption_markup.get("line_failures", []),
+                "line_count": caption_markup.get("line_count", 0),
+                "raw_markdown": caption_raw if include_debug else "",
+                "usage": caption_trace.get("usage") or {},
+                "api_calls": 1,
+                "attempt_count": 1,
+                "latency_ms": int(caption_trace.get("latency_ms") or 0),
+                "model": fast_model or reasoning_model,
+            }
+        )
+
+        original_index = {
+            str(token.get("id") or ""): index for index, token in enumerate(tokens)
+        }
+        for caption in caption_result.get("captions", []):
+            indices = [
+                original_index[str(token_id)]
+                for token_id in caption.get("token_ids", [])
+                if str(token_id) in original_index
+            ]
+            if indices:
+                caption["source_indices"] = [indices[0], indices[-1]]
+
+        semantic_failures = list(semantic_markup.get("line_failures") or [])
+        caption_failures = list(caption_markup.get("line_failures") or [])
+        semantic_status = "safe_output" if semantic_failures else "passed"
+        semantic_validation = {
+            "valid": True,
+            "errors": [],
+            "token_coverage": 1.0,
+            "deleted_token_count": len(deleted_ids),
+            "retained_token_count": len(retained),
+            "line_failures": semantic_failures,
+        }
+        semantic_result = {
+            "version": MARKDOWN_PROTOCOL_VERSION,
+            "status": "ok",
+            "prompt_version": MARKDOWN_SEMANTIC_PROMPT_VERSION,
+            "source": {
+                "format": MARKDOWN_PROTOCOL_VERSION,
+                "token_count": len(tokens),
+                "line_count": len(semantic_lines),
+            },
+            "candidates": deletions,
+            "reviews": [],
+            "correction_candidates": corrections,
+            "corrections": corrections,
+            "verified_deletions": deletions,
+            "delete_ranges": deletions,
+            "deletion_candidates": deletions,
+            "rejected_operations": [],
+            "uncertain_operations": [],
+            "validation": semantic_validation,
+            "normalized_operations": list(
+                semantic_markup.get("normalized_operations") or []
+            ),
+            "semantic_quality_status": semantic_status,
+            "uncertain_operation_count": 0,
+            "critical_uncertain_count": 0,
+            "window_failures": semantic_failures,
+            "usage": semantic_trace.get("usage") or {},
+            "api_calls": 1,
+            "latency_ms": int(semantic_trace.get("latency_ms") or 0),
+            "models": {
+                "semantic_markdown": reasoning_model or fast_model,
+                "caption_markdown": fast_model or reasoning_model,
+            },
+        }
+        if include_debug:
+            semantic_result["debug_source"] = {
+                "lines": semantic_lines,
+                "raw_markdown": semantic_raw,
+            }
+
+        semantic_usage = semantic_trace.get("usage") or {}
+        caption_usage = caption_trace.get("usage") or {}
+        total_usage = {
+            key: int(semantic_usage.get(key, 0) or 0)
+            + int(caption_usage.get(key, 0) or 0)
+            for key in ("prompt_tokens", "completion_tokens", "total_tokens")
+        }
+        caption_validation = caption_result.get("validation") or {}
+        validation = {
+            "valid": bool(caption_validation.get("valid")),
+            "errors": list(caption_validation.get("errors") or []),
+            "token_coverage": 1.0,
+            "caption_coverage": caption_validation.get("caption_coverage", 0),
+            "pixel_overflows": caption_validation.get("pixel_overflows", 0),
+            "character_overflows": caption_validation.get("character_overflows", 0),
+            "hard_max_characters": int(
+                caption_validation.get("hard_max_characters")
+                or MAX_AUTO_CAPTION_CHARACTERS
+            ),
+            "semantic_line_failures": semantic_failures,
+            "caption_line_failures": caption_failures,
+        }
+        return {
+            **caption_result,
+            "status": "ok" if validation["valid"] else "failed",
+            "pipeline_version": MARKDOWN_PROTOCOL_VERSION,
+            "semantic_schema_version": MARKDOWN_PROTOCOL_VERSION,
+            "prompt_version": (
+                f"{MARKDOWN_SEMANTIC_PROMPT_VERSION}+{MARKDOWN_CAPTION_PROMPT_VERSION}"
+            ),
+            "semantic_decisions": semantic_result,
+            "corrections": corrections,
+            "correction_candidates": corrections,
+            "deletion_candidates": deletions,
+            "delete_ranges": deletions,
+            "verified_deletions": deletions,
+            "rejected_operations": [],
+            "uncertain_operations": [],
+            "uncertain_operation_count": 0,
+            "critical_uncertain_count": 0,
+            "semantic_quality_status": semantic_status,
+            "quality_status": semantic_status,
+            "validation": validation,
+            "usage": total_usage,
+            "api_calls": 2,
+            "latency_ms": round((time.perf_counter() - started) * 1000),
+            "models": semantic_result["models"],
+            "decision_traces": [
+                semantic_trace,
+                caption_trace,
+            ]
+            if include_debug
+            else [],
+            "debug_request": (
+                {
+                    "protocol": MARKDOWN_PROTOCOL_VERSION,
+                    "stages": [
+                        {
+                            "order": 1,
+                            "stage": "Pro · 语义编辑",
+                            "model": reasoning_model or fast_model,
+                            "thinking": "enabled",
+                            "user_message": semantic_source,
+                        },
+                        {
+                            "order": 2,
+                            "stage": "Flash · 字幕断句",
+                            "model": fast_model or reasoning_model,
+                            "thinking": "disabled",
+                            "user_message": caption_source,
+                        },
+                    ],
+                    "layout_validation": request_input.get("layout") or {},
+                }
+                if include_debug
+                else {}
+            ),
+        }
+    except Exception as exc:
+        failure_trace = (
+            dict(getattr(exc, "trace"))
+            if isinstance(getattr(exc, "trace", None), dict)
+            else {}
+        )
+        usage = {
+            key: int((semantic_trace.get("usage") or {}).get(key, 0) or 0)
+            + int((caption_trace.get("usage") or {}).get(key, 0) or 0)
+            + int((failure_trace.get("usage") or {}).get(key, 0) or 0)
+            for key in ("prompt_tokens", "completion_tokens", "total_tokens")
+        }
+        return {
+            **_empty_analysis(f"{exc.__class__.__name__}: {str(exc)[:1000]}"),
+            "pipeline_version": MARKDOWN_PROTOCOL_VERSION,
+            "semantic_schema_version": MARKDOWN_PROTOCOL_VERSION,
+            "prompt_version": (
+                f"{MARKDOWN_SEMANTIC_PROMPT_VERSION}+{MARKDOWN_CAPTION_PROMPT_VERSION}"
+            ),
+            "quality_status": "blocked",
+            "semantic_quality_status": "blocked",
+            "usage": usage,
+            "api_calls": sum(
+                int(row.get("attempt_count") or 0)
+                for row in (semantic_trace, caption_trace, failure_trace)
+                if row
+            ),
+            "latency_ms": round((time.perf_counter() - started) * 1000),
+            "decision_traces": [
+                row
+                for row in (semantic_trace, caption_trace, failure_trace)
+                if row
+            ]
+            if include_debug
+            else [],
+        }
+
+
 def _analyze_semantic_then_caption(
     tokens: list[dict[str, Any]],
     *,
@@ -516,7 +1333,7 @@ def _analyze_semantic_then_caption(
         audio_evidence_provider=audio_evidence_provider,
         prompt_overrides=semantic_prompts,
     )
-    combined_prompt_version = f"{SEMANTIC_PROMPT_VERSION}+caption-plan-v1"
+    combined_prompt_version = f"{SEMANTIC_PROMPT_VERSION}+{CAPTION_WINDOW_PROMPT_VERSION}"
     if semantic.get("status") != "ok":
         return {
             **semantic,
@@ -561,25 +1378,183 @@ def _analyze_semantic_then_caption(
         retained, layout=layout, style=style, width=width, height=height
     )
     request_input = build_anchored_request(physical, validation_tokens)
-    endpoint = base_url.rstrip("/")
-    if not endpoint.endswith("/chat/completions"):
-        endpoint += "/chat/completions"
-    caption_result = _request_holistic_analysis(
-        request_input,
-        endpoint=endpoint,
-        model=fast_model,
-        api_key=api_key,
-        timeout=timeout,
-        style=style,
-        width=width,
-        height=height,
-        source_tokens=validation_tokens,
-        system_prompt=CAPTION_ONLY_PROMPT,
-        max_attempts=max(1, min(2, int(max_attempts))),
-        include_debug=include_debug,
-        reasoning_effort="disabled",
-    )
+    caption_plans: list[dict[str, Any]] = []
+    caption_plan: dict[str, Any] = {}
+    try:
+        def request_caption_plan(
+            repair_feedback: str = "", *, repair_model: str = ""
+        ) -> dict[str, Any]:
+            plan = plan_caption_windows(
+                validation_tokens,
+                layout=request_input.get("layout") or {},
+                base_url=base_url,
+                api_key=api_key,
+                model=repair_model or fast_model,
+                timeout=timeout,
+                include_debug=include_debug,
+                prompt_override=str(semantic_prompts.get("caption") or ""),
+                repair_feedback=repair_feedback,
+            )
+            caption_plans.append(plan)
+            return plan
+
+        layout_repair_errors: list[str] = []
+        # One full Pro pass is cheaper and more reliable than a Flash draft
+        # followed by up to sixteen local Pro patches. Window validators now
+        # enforce exact copy, <=10 planning characters and lexical safety, so a
+        # successful plan already contains a complete renderable path.
+        caption_plan = request_caption_plan(repair_model=reasoning_model)
+        caption_result: dict[str, Any] | None = None
+        for _plan_attempt in range(2):
+            if caption_plan.get("failure_kind") == "external_dependency":
+                raise RuntimeError(str(caption_plan.get("reason") or "DeepSeek API 外部依赖错误"))
+            failure = ""
+            if caption_plan.get("status") != "ok":
+                failure = str(caption_plan.get("reason") or "边界覆盖不完整")
+            else:
+                try:
+                    caption_result = _materialize_holistic_index_result(
+                        caption_plan,
+                        validation_tokens,
+                        request_input.get("layout") or {},
+                        style=style,
+                        width=width,
+                        height=height,
+                        allow_local_pixel_repair=True,
+                    )
+                    break
+                except ValueError as layout_error:
+                    failure = str(layout_error)
+                    layout_repair_errors.append(failure[:1800])
+            if _plan_attempt == 0:
+                request_caption_plan(failure[:1800], repair_model=reasoning_model)
+                caption_plan = merge_caption_plans(validation_tokens, caption_plans)
+        if caption_result is None:
+            raise ValueError(str(caption_plan.get("reason") or failure or "字幕规划未形成合法路径"))
+
+        sequence_audits: list[dict[str, Any]] = []
+        sequence_repairs: list[dict[str, Any]] = []
+        refined_captions = list(caption_result.get("captions") or [])
+        ignored_boundary_ends: set[int] = set()
+        for _sequence_round in range(2):
+            risk_audit = detect_caption_sequence_risks(
+                validation_tokens,
+                refined_captions,
+                ignored_boundary_ends=ignored_boundary_ends,
+            )
+            sequence_audits.append(risk_audit)
+            actionable = risk_audit.get("actionable_issues") or []
+            if not actionable:
+                break
+            review = repair_caption_sequence(
+                validation_tokens,
+                refined_captions,
+                actionable,
+                base_url=base_url,
+                api_key=api_key,
+                model=reasoning_model,
+                timeout=min(timeout, 90.0),
+                reasoning_effort="medium",
+            )
+            sequence_repairs.append(review)
+            if review.get("failures"):
+                raise ValueError("字幕风险候选复核失败：" + str(review["failures"][:3]))
+            for rejection in review.get("rejections") or []:
+                if rejection.get("validated"):
+                    ignored_boundary_ends.update(
+                        int(value) for value in rejection.get("validated_boundary_ends") or []
+                    )
+            if not review.get("repairs"):
+                break
+            refined_captions = apply_caption_sequence_repairs(
+                validation_tokens,
+                refined_captions,
+                review,
+                layout=request_input.get("layout") or {},
+                style=style,
+                width=width,
+                height=height,
+            )
+        final_risk_audit = detect_caption_sequence_risks(
+            validation_tokens,
+            refined_captions,
+            ignored_boundary_ends=ignored_boundary_ends,
+        )
+        if not sequence_audits or sequence_audits[-1] is not final_risk_audit:
+            sequence_audits.append(final_risk_audit)
+        if final_risk_audit.get("actionable_issues"):
+            first_risk = final_risk_audit["actionable_issues"][0]
+            raise ValueError(
+                "字幕风险复核后仍未解决："
+                f"{first_risk.get('left', '')}｜{first_risk.get('right', '')}"
+            )
+        caption_result["captions"] = refined_captions
+        caption_result["final_sentences"] = [dict(row) for row in refined_captions]
+        caption_result["semantic_breaks"] = [
+            {
+                "after_i": int(row.get("source_indices", [0, 0])[-1]),
+                "confidence": 1.0,
+                "reason": "Pro 全文断句 + 确定性风险候选复核",
+            }
+            for row in refined_captions[:-1]
+        ]
+        caption_result["sequence_audits"] = sequence_audits
+        caption_result["sequence_repairs"] = sequence_repairs
+        caption_plan["forced_boundary_repair"] = " | ".join(layout_repair_errors)[:3000]
+
+        caption_stages = [*caption_plans, *sequence_repairs]
+        combined_caption_usage = _sum_usage(caption_stages)
+        combined_caption_calls = sum(int(plan.get("api_calls") or 0) for plan in caption_stages)
+        combined_caption_latency = sum(int(plan.get("latency_ms") or 0) for plan in caption_stages)
+        combined_caption_failures = [
+            failure
+            for plan in caption_plans
+            for failure in (plan.get("window_failures") or [])
+            if isinstance(failure, dict)
+        ]
+        caption_result.update({
+            "status": "ok",
+            "pipeline_version": CAPTION_WINDOW_VERSION,
+            "prompt_version": CAPTION_WINDOW_PROMPT_VERSION,
+            "usage": combined_caption_usage,
+            "api_calls": combined_caption_calls,
+            "attempt_count": combined_caption_calls,
+            "retry_errors": [str(row.get("reason") or "") for row in combined_caption_failures],
+            "window_failures": combined_caption_failures,
+            "window_count": caption_plan.get("window_count", 0),
+            "forced_boundary_repair": caption_plan.get("forced_boundary_repair", ""),
+            "decision_traces": [
+                trace
+                for plan in caption_stages
+                for trace in (plan.get("decision_traces") or [])
+                if isinstance(trace, dict)
+            ],
+            "latency_ms": combined_caption_latency,
+            "model": reasoning_model,
+        })
+        if include_debug:
+            caption_result["debug_request"] = caption_plan.get("debug_request") or {}
+    except (KeyError, IndexError, TypeError, ValueError, RuntimeError) as exc:
+        failed_caption_usage = _sum_usage(caption_plans)
+        failed_caption_calls = sum(int(plan.get("api_calls") or 0) for plan in caption_plans)
+        caption_result = _empty_analysis(f"{exc.__class__.__name__}: {str(exc)[:1000]}")
+        caption_result.update({
+            "pipeline_version": CAPTION_WINDOW_VERSION,
+            "prompt_version": CAPTION_WINDOW_PROMPT_VERSION,
+            "usage": failed_caption_usage,
+            "api_calls": failed_caption_calls,
+            "latency_ms": sum(int(plan.get("latency_ms") or 0) for plan in caption_plans),
+            "model": fast_model,
+            "decision_traces": [
+                trace
+                for plan in caption_plans
+                for trace in (plan.get("decision_traces") or [])
+                if isinstance(trace, dict)
+            ],
+        })
     if caption_result.get("status") != "ok":
+        semantic_usage = semantic.get("usage") or {}
+        caption_usage = caption_result.get("usage") or {}
         return {
             **semantic,
             "status": "failed",
@@ -587,6 +1562,12 @@ def _analyze_semantic_then_caption(
             "caption_analysis": caption_result,
             "quality_status": "blocked",
             "prompt_version": combined_prompt_version,
+            "usage": {
+                key: int(semantic_usage.get(key, 0) or 0) + int(caption_usage.get(key, 0) or 0)
+                for key in ("prompt_tokens", "completion_tokens", "total_tokens")
+            },
+            "api_calls": int(semantic.get("api_calls", 0)) + int(caption_result.get("api_calls", 0)),
+            "latency_ms": int(semantic.get("latency_ms", 0)) + int(caption_result.get("latency_ms", 0)),
         }
 
     original_index = {str(token.get("id") or ""): index for index, token in enumerate(tokens)}
@@ -612,11 +1593,16 @@ def _analyze_semantic_then_caption(
         "errors": [*(semantic_validation.get("errors") or []), *(caption_validation.get("errors") or [])],
         "token_coverage": semantic_validation.get("token_coverage", 0),
         "caption_coverage": caption_validation.get("caption_coverage", 0),
+        "pixel_overflows": caption_validation.get("pixel_overflows", 0),
+        "character_overflows": caption_validation.get("character_overflows", 0),
+        "hard_max_characters": int(
+            caption_validation.get("hard_max_characters") or MAX_AUTO_CAPTION_CHARACTERS
+        ),
     }
     return {
         **caption_result,
         "status": "ok" if validation["valid"] else "failed",
-        "pipeline_version": "semantic-edit-v1+caption-plan-v1",
+        "pipeline_version": f"semantic-edit-v1+{CAPTION_WINDOW_VERSION}",
         "semantic_schema_version": SEMANTIC_EDIT_VERSION,
         "prompt_version": combined_prompt_version,
         "semantic_decisions": semantic,
@@ -1071,7 +2057,12 @@ def _materialize_holistic_markup_result(
         match = re.match(r"^(u\d+|s\d+)", value)
         return match.group(1) if match else re.split(r"-(?:w|edit)-?", value, maxsplit=1)[0]
 
-    chinese_number_chars = set("零〇一二三四五六七八九十百千万亿两点年月日号")
+    number_expression_chars = set("零〇一二三四五六七八九十百千万亿两点年月日号0123456789.%％")
+    numeric_unit_prefixes = (
+        "块", "元", "万", "亿", "家", "个", "条", "次", "年", "月", "日", "号",
+        "点", "分", "秒", "岁", "米", "斤", "杯", "张", "台", "套", "份", "名", "位",
+        "款", "期", "折", "倍", "%", "％",
+    )
     bad_right_starts = {"的", "地", "得", "了", "着", "过", "吗", "呢", "吧", "啊", "呀", "嘛", "系", "品", "角", "告"}
     bad_left_ends = {"的", "地", "得", "而", "但", "并", "且", "把", "将", "被", "让", "给", "跟", "和", "与", "或", "在", "从", "向", "对", "为", "因", "如", "若"}
 
@@ -1101,13 +2092,25 @@ def _materialize_holistic_markup_result(
         right_text = corrected_pieces[visible_right_i].strip() if visible_right_i < len(corrected_pieces) else ""
         if not left_text or not right_text:
             return False
+        left_context = "".join(
+            corrected_pieces[max(0, visible_left_i - 8) : visible_left_i + 1]
+        ).strip()
+        right_prefix = "".join(
+            corrected_pieces[visible_right_i : min(len(corrected_pieces), visible_right_i + 5)]
+        ).strip()
         if (
             left_text[-1:].isascii() and right_text[:1].isascii()
             and left_text[-1:].isalnum() and right_text[:1].isalnum()
             and left_text.casefold() != right_text.casefold()
         ):
             return False
-        if left_text[-1:] in chinese_number_chars and right_text[:1] in chinese_number_chars:
+        if (
+            left_text[-1:] in number_expression_chars
+            and right_text[:1] in number_expression_chars
+            and not _is_time_enumeration_boundary(left_context, right_prefix)
+        ):
+            return False
+        if left_text[-1:].isdigit() and right_prefix.startswith(numeric_unit_prefixes):
             return False
         if right_text[:1] in bad_right_starts:
             return False
@@ -1139,6 +2142,8 @@ def _materialize_holistic_markup_result(
                 display_text = "".join(corrected_pieces[cursor : candidate_end + 1]).strip()
                 if not display_text:
                     continue
+                if visible_caption_character_count(display_text) > MAX_AUTO_CAPTION_CHARACTERS:
+                    break
                 measured = measure_text(display_text, context) if context is not None else 0.0
                 if hard_width and measured > hard_width + 0.5:
                     break
@@ -1220,6 +2225,10 @@ def _materialize_holistic_markup_result(
         retained = list(range(start_i, end_i + 1))
         caption_indices.update(retained)
         display_text = "".join(corrected_pieces[start_i : end_i + 1]).strip()
+        if visible_caption_character_count(display_text) > MAX_AUTO_CAPTION_CHARACTERS:
+            raise ValueError(
+                f"全局断句器内部错误：字幕[{item_index}]超过 {MAX_AUTO_CAPTION_CHARACTERS} 个可见字符"
+            )
         measured = measure_text(display_text, context) if context is not None else 0.0
         if hard_width and measured > hard_width + 0.5:
             raise ValueError(f"全局断句器内部错误：字幕[{item_index}]真实宽度 {measured:.1f}px 超过 {hard_width:.1f}px")
@@ -1263,6 +2272,8 @@ def _materialize_holistic_markup_result(
         "deleted_token_count": len(deleted_indices),
         "caption_coverage_basis": "all_source_tokens_before_verified_deletion",
         "pixel_overflows": 0,
+        "character_overflows": 0,
+        "hard_max_characters": MAX_AUTO_CAPTION_CHARACTERS,
         "caption_text_source": "ai_full_transcript_markup",
         "source_projection_exact": True,
         "markup_repairs": markup_repairs,
@@ -1413,7 +2424,8 @@ def _materialize_holistic_index_result(
     raw_allowed_breaks = parsed.get("allowed_breaks")
     if not isinstance(raw_allowed_breaks, list):
         raise ValueError("allowed_breaks 必须是整数索引数组")
-    allowed_break_indices: set[int] = set()
+    allowed_break_scores: dict[int, float] = {}
+    allowed_break_meta: dict[int, dict[str, Any]] = {}
     for item_index, value in enumerate(raw_allowed_breaks, start=1):
         try:
             after_i = int(value.get("after_i")) if isinstance(value, dict) else int(value)
@@ -1425,7 +2437,26 @@ def _materialize_holistic_index_result(
             continue
         if after_i < 0 or after_i > last_index:
             raise ValueError(f"allowed_breaks[{item_index}] 索引越界")
-        allowed_break_indices.add(after_i)
+        if isinstance(value, dict):
+            grade = str(value.get("grade") or "acceptable")
+            default_score = {
+                "emergency": 1.0,
+                "acceptable": 2.0,
+                "preferred": 3.0,
+                "mandatory": 4.0,
+            }.get(grade, 2.0)
+            score = float(value.get("score", default_score) or default_score)
+            meta = {**value, "after_i": after_i, "grade": grade, "score": score}
+        else:
+            # Historical artifacts used integer-only allowed_breaks. Preserve
+            # their previous strong preference without applying that weight to
+            # the new rated-boundary contract.
+            score = 4.0
+            meta = {"after_i": after_i, "grade": "legacy", "score": score}
+        if score > allowed_break_scores.get(after_i, -1.0):
+            allowed_break_scores[after_i] = score
+            allowed_break_meta[after_i] = meta
+    allowed_break_indices = set(allowed_break_scores)
     if not captions_raw and len(deletions_raw) != 1:
         raise ValueError("captions 不能为空，除非唯一 deletion 覆盖全文")
 
@@ -1512,11 +2543,86 @@ def _materialize_holistic_index_result(
         left = tokens[after_i]
         right = tokens[next_i]
         right_text = corrected_pieces[next_i].strip()
-        right_prefix = "".join(corrected_pieces[next_i : min(len(corrected_pieces), next_i + 3)]).strip()
+        right_prefix = "".join(corrected_pieces[next_i : min(len(corrected_pieces), next_i + 5)]).strip()
         left_text = corrected_pieces[after_i].strip()
-        if right_text[:1] == "的":
+        left_context = "".join(corrected_pieces[max(0, after_i - 8) : after_i + 1]).strip()
+        colloquial_yes_no = (
+            left_text[-1:] == "不"
+            and right_prefix.startswith(("如果", "假如", "要是", "倘若"))
+        )
+        if left_text[-1:] in {"不", "没", "未", "无", "别", "莫"} and not colloquial_yes_no:
+            return False
+        if left_context.endswith("自我") and not right_prefix.startswith(
+            ("是", "不是", "也", "都", "会", "能", "要", "想", "不", "没", "已经", "正在", "却")
+        ) and not left_context.endswith(("认识自我", "发现自我", "找回自我", "成为自我", "坚持自我")):
+            return False
+        topic_is_boundary = _is_topic_is_boundary(left_context, right_prefix)
+        nominalized_de_boundary = _is_nominalized_de_boundary(left_context, right_prefix)
+        sentence_final_de_boundary = _is_sentence_final_de_boundary(left_context, right_prefix)
+        adverbial_ba_boundary = _is_adverbial_ba_boundary(left_context, right_prefix)
+        locative_posture_boundary = _is_locative_posture_boundary(left_context, right_prefix)
+        if (
+            _is_open_time_range_boundary(left_context, right_prefix)
+            or _is_open_time_modifier_boundary(left_context, right_prefix)
+            or _is_pronoun_time_modifier_boundary(left_context, right_prefix)
+            or _is_domain_direction_boundary(left_context, right_prefix)
+            or _is_pronoun_attributive_boundary(left_context, right_prefix)
+            or _is_open_adverb_chain_boundary(left_context, right_prefix)
+            or _is_open_quantity_head_boundary(left_context)
+            or _is_split_numeric_unit_boundary(left_context, right_prefix)
+            or _is_open_because_subject_boundary(left_context, right_prefix)
+            or _is_open_causative_subject_boundary(left_context)
+            or _is_open_condition_subject_boundary(left_context)
+            or _is_early_condition_time_boundary(left_context, right_prefix)
+        ):
+            return False
+        if (
+            _has_open_transitive_aspect_tail(left_context, right_prefix)
+            and not _is_choice_frame_boundary(left_context, right_prefix)
+        ):
+            return False
+        if (
+            _has_open_dependency_tail(left_context)
+            and not topic_is_boundary
+            and not nominalized_de_boundary
+            and not sentence_final_de_boundary
+            and not adverbial_ba_boundary
+            and not locative_posture_boundary
+        ):
+            return False
+        if left_context[-1:] in {"这", "那", "哪", "每"} and right_prefix[:1] in {
+            "个", "位", "条", "家", "种", "套", "台", "份", "次", "件", "片", "张", "座", "本", "辆",
+        }:
+            return False
+        if left_text[-1:] in {"我", "你", "他", "她", "它", "您"} and right_prefix.startswith(
+            ("朋友", "同事", "老板", "客户", "孩子", "老婆", "老公", "团队", "公司", "门店", "家人")
+        ):
+            return False
+        if right_text[:1] in {"的", "地", "得"}:
+            return False
+        if right_text[:1] in {"里", "内"}:
             return False
         if right_text[:1] == "了" and not right_prefix.startswith("了解"):
+            return False
+        if right_text[:1] in {"过", "着"}:
+            return False
+        # Negation can either continue the same predicate ("play count is not
+        # the point") or begin a new explanatory clause ("the clear sound /
+        # was not because...").  Text shape alone cannot distinguish those
+        # cases, so this semantic decision belongs to the model rather than a
+        # deterministic boundary ban.
+        if (
+            right_prefix.startswith(("不是", "没有"))
+            and not left_context.endswith(("了", "过", "完", "起来", "下去", "里", "中", "内", "上", "下", "一样"))
+        ):
+            return False
+        if right_text[:1] == "来" and left_text.endswith(("气", "回", "出", "上", "下", "进")):
+            return False
+        if (
+            right_text[:1] in {"最", "更"}
+            and "是" in left_context
+            and not left_context.endswith(("里", "中", "内", "上", "下"))
+        ):
             return False
         if right_text[:1] == "系" and left_text.endswith("体"):
             return False
@@ -1548,39 +2654,239 @@ def _materialize_holistic_index_result(
     }
     allowed_break_indices -= deleted_indices
     allowed_break_indices -= correction_internal_breaks
+    allowed_break_scores = {
+        after_i: score for after_i, score in allowed_break_scores.items()
+        if after_i in allowed_break_indices
+    }
+    allowed_break_meta = {
+        after_i: meta for after_i, meta in allowed_break_meta.items()
+        if after_i in allowed_break_indices
+    }
 
-    protected_term_breaks: set[int] = set()
-    normalized_full_text = "".join(corrected_pieces)
-    char_to_token = [
-        token_index
-        for token_index, piece in enumerate(corrected_pieces)
-        for _ in piece
-    ]
-    for term in DEFAULT_PROTECTED_TERMS:
-        search_from = 0
-        while True:
-            found = normalized_full_text.casefold().find(term.casefold(), search_from)
-            if found < 0:
-                break
-            char_end = found + len(term) - 1
-            if char_end < len(char_to_token):
-                first_token = char_to_token[found]
-                last_token = char_to_token[char_end]
-                protected_term_breaks.update(range(first_token, last_token))
-            search_from = found + max(1, len(term))
+    # A short vocative belongs with the following direct speech.  Models
+    # sometimes mark both sides mandatory, producing a one-word caption such
+    # as “小李”.  Keep the boundary available but downgrade it so the width
+    # solver can merge the address with “你的前途……”.
+    for after_i, meta in allowed_break_meta.items():
+        left_context = "".join(corrected_pieces[max(0, after_i - 11) : after_i + 1]).strip()
+        right_prefix = "".join(corrected_pieces[after_i + 1 : min(len(corrected_pieces), after_i + 5)]).strip()
+        if _is_time_enumeration_boundary(left_context, right_prefix):
+            first_item_in_condition = (
+                any(marker in left_context for marker in ("如果", "假如", "要是"))
+                and left_context.count("年") == 1
+            )
+            meta["grade"] = "acceptable" if first_item_in_condition else "preferred"
+            meta["score"] = 1.0 if first_item_in_condition else min(3.0, float(meta.get("score", 3.0)))
+            meta["reason"] = (
+                "条件句后的首个时间枚举项不宜过早切断"
+                if first_item_in_condition
+                else "连续时间枚举应按宽度平衡，不强制在第一个年份后切断"
+            )
+            allowed_break_scores[after_i] = float(meta["score"])
+        elif (
+            re.search(
+                r"(?:(?:小|老)[\u4e00-\u9fff]|[\u4e00-\u9fff](?:总|老师|哥|姐|先生|女士|老板))$",
+                left_context,
+            )
+            and right_prefix.startswith(("你", "您", "我", "他", "她", "我们", "你们", "他们"))
+        ):
+            meta["grade"] = "preferred"
+            meta["score"] = min(3.0, float(meta.get("score", 3.0)))
+            meta["reason"] = "称呼应与后续直接引语共同呈现，避免孤立短字幕"
+            allowed_break_scores[after_i] = float(meta["score"])
+
+    mandatory_break_indices = {
+        after_i
+        for after_i, meta in allowed_break_meta.items()
+        if str(meta.get("grade") or "") == "mandatory"
+    }
+
+    # The AI already proposed these boundaries; the compiler merely upgrades
+    # an unmistakable punctuationless clause closure so two parallel questions
+    # are not merged just because their combined width happens to fit.
+    for after_i, meta in allowed_break_meta.items():
+        if after_i >= last_index:
+            continue
+        left_context = "".join(corrected_pieces[max(0, after_i - 9) : after_i + 1]).strip()
+        right_prefix = "".join(corrected_pieces[after_i + 1 : min(len(corrected_pieces), after_i + 5)]).strip()
+        vocative_continuation = bool(
+            re.search(
+                r"(?:(?:小|老)[\u4e00-\u9fff]|[\u4e00-\u9fff](?:总|老师|哥|姐|先生|女士|老板))$",
+                left_context,
+            )
+            and right_prefix.startswith(("你", "您", "我", "他", "她", "我们", "你们", "他们"))
+        )
+        if (
+            left_context.endswith(("谁", "什么问题", "为什么", "怎么做", "多少"))
+            and right_prefix[:1] in {"你", "我", "他", "她", "它", "谁", "这", "那"}
+        ) or (
+            left_context.endswith("了")
+            and right_prefix.startswith(("后面", "然后", "接着", "但是", "所以", "其实", "否则", "不过"))
+        ) or (
+            right_prefix.startswith(("点", "点击", "打开", "进入", "选择", "关注", "添加", "联系", "私信", "扫码"))
+        ) or (
+            right_prefix.startswith((
+                "很多人", "有人", "大家", "人们", "我朋友", "我们", "他们", "她们",
+                "我的", "你的", "他的", "她的",
+                "您的",
+                "而我", "而你", "而他", "而她", "而我们", "而他们",
+            ))
+            and not vocative_continuation
+        ) or (
+            re.match(r"(?:19|20)\d{2}年", right_prefix)
+        ) or (
+            left_context.endswith("了") and right_prefix.startswith(("从", "由"))
+        ) or (
+            left_context.endswith(("一样", "相同", "不同"))
+            and right_prefix.startswith(("不是", "并不是", "但", "但是", "不过"))
+        ) or (
+            left_context.endswith("之后")
+            and right_prefix.startswith(("会不会", "能不能", "是不是", "有没有"))
+        ) or (
+            left_context.endswith("也是")
+            and right_prefix.startswith(("之前", "现在", "后来", "当时", "原来", "曾经"))
+        ) or (
+            right_prefix.startswith(("完全没有", "这样就", "就能", "就可以", "从而", "因此"))
+            and left_context[-1:] not in {"我", "你", "他", "她", "它", "您", "的", "地", "得"}
+        ) or (
+            len(re.findall(r"(?:你|我|他|她|它|我们|你们|他们)的", left_context)) >= 2
+            and right_prefix.startswith(("自动", "开始", "生成", "进行", "进入", "帮助", "实现", "完成"))
+        ):
+            meta["grade"] = "mandatory"
+            meta["score"] = 4.0
+            meta["reason"] = "AI 候选命中明确句义/话题切换，确定性升级为强边界"
+            mandatory_break_indices.add(after_i)
+
+    protected_term_breaks, lexical_boundary_source = _lexical_protected_breaks(corrected_pieces)
 
     effective_captions_raw: list[dict[str, Any]] = []
     ai_break_repairs: list[dict[str, Any]] = []
     validated_local_repairs: list[dict[str, Any]] = []
+    relaxed_dependency_breaks: set[int] = set()
 
     def source_group(index: int) -> str:
         value = str(tokens[index].get("id") or "")
         match = re.match(r"^(u\d+|s\d+)", value)
         return match.group(1) if match else re.split(r"-(?:w|edit)-?", value, maxsplit=1)[0]
 
-    chinese_number_chars = set("零〇一二三四五六七八九十百千万亿两点年月日号")
+    number_expression_chars = set("零〇一二三四五六七八九十百千万亿两点年月日号0123456789.%％")
+    numeric_unit_prefixes = (
+        "块", "元", "万", "亿", "家", "个", "条", "次", "年", "月", "日", "号",
+        "点", "分", "秒", "岁", "米", "斤", "杯", "张", "台", "套", "份", "名", "位",
+        "款", "期", "折", "倍", "%", "％",
+    )
 
-    def locally_safe_boundary(after_i: int) -> bool:
+    def locally_safe_boundary(after_i: int, *, allow_dependency_tail: bool = False) -> bool:
+        if after_i in correction_internal_breaks or after_i in protected_term_breaks:
+            return False
+        left_text = corrected_pieces[after_i].strip()
+        right_text = corrected_pieces[after_i + 1].strip() if after_i + 1 < len(corrected_pieces) else ""
+        right_prefix = "".join(corrected_pieces[after_i + 1 : min(len(corrected_pieces), after_i + 5)]).strip()
+        left_context = "".join(corrected_pieces[max(0, after_i - 8) : after_i + 1]).strip()
+        # A visible caption ending in a bare negator is never readable.  Keep
+        # this outside the dependency-tail relaxation so an emergency width
+        # path cannot emit "承认自己不 / 懂".
+        colloquial_yes_no = (
+            left_text[-1:] == "不"
+            and right_prefix.startswith(("如果", "假如", "要是", "倘若"))
+        )
+        if left_text[-1:] in {"不", "没", "未", "无", "别", "莫"} and not colloquial_yes_no:
+            return False
+        if left_text[-1:] in {"比", "跟", "和", "与", "或", "而", "但", "把", "将", "被", "让", "给", "在", "从", "向", "对", "为", "因"}:
+            return False
+        if left_context.endswith("自我") and not right_prefix.startswith(
+            ("是", "不是", "也", "都", "会", "能", "要", "想", "不", "没", "已经", "正在", "却")
+        ) and not left_context.endswith(("认识自我", "发现自我", "找回自我", "成为自我", "坚持自我")):
+            return False
+        modal_ba_boundary = _is_modal_ba_boundary(left_context, right_prefix)
+        adverbial_ba_boundary = _is_adverbial_ba_boundary(left_context, right_prefix)
+        topic_is_boundary = _is_topic_is_boundary(left_context, right_prefix)
+        nominalized_de_boundary = _is_nominalized_de_boundary(left_context, right_prefix)
+        sentence_final_de_boundary = _is_sentence_final_de_boundary(left_context, right_prefix)
+        choice_frame_boundary = _is_choice_frame_boundary(left_context, right_prefix)
+        locative_posture_boundary = _is_locative_posture_boundary(left_context, right_prefix)
+        if (
+            _is_open_time_range_boundary(left_context, right_prefix)
+            or _is_open_time_modifier_boundary(left_context, right_prefix)
+            or _is_pronoun_time_modifier_boundary(left_context, right_prefix)
+            or _is_domain_direction_boundary(left_context, right_prefix)
+            or _is_pronoun_attributive_boundary(left_context, right_prefix)
+            or _is_open_adverb_chain_boundary(left_context, right_prefix)
+            or _is_open_quantity_head_boundary(left_context)
+            or _is_split_numeric_unit_boundary(left_context, right_prefix)
+            or _is_open_because_subject_boundary(left_context, right_prefix)
+            or _is_open_causative_subject_boundary(left_context)
+            or _is_open_condition_subject_boundary(left_context)
+            or _is_early_condition_time_boundary(left_context, right_prefix)
+        ):
+            return False
+        if (
+            not allow_dependency_tail
+            and _has_open_dependency_tail(left_context)
+            and not modal_ba_boundary
+            and not adverbial_ba_boundary
+            and not topic_is_boundary
+            and not nominalized_de_boundary
+            and not sentence_final_de_boundary
+            and not choice_frame_boundary
+            and not locative_posture_boundary
+        ):
+            return False
+        if (
+            not allow_dependency_tail
+            and any(left_context.endswith(word) for word in DEPENDENCY_LEFT_WORDS)
+            and not modal_ba_boundary
+            and not adverbial_ba_boundary
+            and not topic_is_boundary
+            and not nominalized_de_boundary
+            and not sentence_final_de_boundary
+            and not choice_frame_boundary
+            and not locative_posture_boundary
+        ):
+            return False
+        if re.search(
+            r"(?:这|那|哪|每)(?:个|位|条|家|种|套|台|份|次|件|片|张|座|本|辆)$",
+            left_context,
+        ):
+            return False
+        # A copular predicate ending at a raw cardinal+classifier still lacks
+        # its head noun (e.g. “是三个 / 平台”).  Existential quantity frames such
+        # as “有一批 / 从来……” are intentionally not covered by this rule.
+        if re.search(r"(?:是|为|成为)[零〇一二三四五六七八九十百千万两0-9]+(?:个|条|家|种|套|台|份|次|件)$", left_context):
+            return False
+        if left_text[-1:] in {"我", "你", "他", "她", "它", "您"} and right_prefix.startswith("自己"):
+            return False
+        if left_text[-1:] in {"我", "你", "他", "她", "它", "您"} and right_prefix.startswith(
+            (
+                "想", "要", "认为", "觉得", "希望", "需要", "可以", "会", "能", "正在", "已经",
+                "也", "都", "并", "不", "没", "是", "才", "就", "还",
+                "突然", "直接", "马上", "立即", "反而",
+            )
+        ):
+            return False
+        if right_prefix.startswith(("都是", "就是", "才是", "也是")):
+            return False
+        if (
+            right_prefix.startswith(("不是", "没有"))
+            and not left_context.endswith(("了", "过", "完", "起来", "下去", "里", "中", "内", "上", "下", "一样"))
+        ):
+            return False
+        if (
+            left_text[-1:] in number_expression_chars
+            and right_text[:1] in number_expression_chars
+            and not _is_time_enumeration_boundary(left_context, right_prefix)
+        ):
+            return False
+        if left_text[-1:].isdigit() and right_prefix.startswith(numeric_unit_prefixes):
+            return False
+        if right_text[:1] in {"的", "地", "得", "了", "过", "着"}:
+            return False
+        return True
+
+    def lexically_safe_boundary(after_i: int) -> bool:
+        """Keep deterministic vetoes limited to boundaries that are provably corrupt."""
+        if after_i >= last_index:
+            return True
         if (
             not hard_boundary_allowed(after_i)
             or after_i in correction_internal_breaks
@@ -1588,23 +2894,189 @@ def _materialize_holistic_index_result(
         ):
             return False
         left_text = corrected_pieces[after_i].strip()
-        right_text = corrected_pieces[after_i + 1].strip() if after_i + 1 < len(corrected_pieces) else ""
-        if left_text[-1:] in chinese_number_chars and right_text[:1] in chinese_number_chars:
+        right_text = corrected_pieces[after_i + 1].strip()
+        right_prefix = "".join(
+            corrected_pieces[after_i + 1 : min(len(corrected_pieces), after_i + 5)]
+        ).strip()
+        if (
+            left_text[-1:] in number_expression_chars
+            and right_text[:1] in number_expression_chars
+            and not _is_time_enumeration_boundary(left_text, right_prefix)
+        ):
+            return False
+        if left_text[-1:].isdigit() and right_prefix.startswith(numeric_unit_prefixes):
+            return False
+        left_id = str(tokens[after_i].get("id") or "")
+        right_id = str(tokens[after_i + 1].get("id") or "")
+        if re.sub(r"-c\d+$", "", left_id) == re.sub(r"-c\d+$", "", right_id) and "-c" in left_id:
+            return False
+        if (
+            left_text[-1:].isascii()
+            and right_text[:1].isascii()
+            and left_text[-1:].isalnum()
+            and right_text[:1].isalnum()
+            and left_text.casefold() != right_text.casefold()
+        ):
             return False
         return True
+
+    def ai_boundary_allowed(after_i: int) -> bool:
+        # The model owns semantic segmentation.  The compiler may veto only
+        # boundaries that are structurally corrupt (inside a token/correction,
+        # protected term, number-unit expression or ASCII word).  Requiring a
+        # second overlapping vote made the first window of unseen videos
+        # impossible to split and recreated a hidden local semantic judge.
+        return lexically_safe_boundary(after_i)
+
+    # A caption must never bridge a long silence between two ASR utterances.
+    # This does not guess semantic punctuation: it promotes only a boundary
+    # that has already passed the lexical/grammar safety checks above.  It also
+    # prevents subtitles from lingering across multi-second dead air.
+    for after_i in range(last_index):
+        token_end = float(tokens[after_i].get("end", tokens[after_i].get("start", 0)) or 0)
+        next_start = float(tokens[after_i + 1].get("start", token_end) or token_end)
+        pause_seconds = max(0.0, next_start - token_end)
+        if (
+            pause_seconds >= 0.65
+            and source_group(after_i) != source_group(after_i + 1)
+            and locally_safe_boundary(after_i)
+        ):
+            allowed_break_indices.add(after_i)
+            allowed_break_scores[after_i] = max(4.0, allowed_break_scores.get(after_i, 0.0))
+            allowed_break_meta[after_i] = {
+                **allowed_break_meta.get(after_i, {}),
+                "after_i": after_i,
+                "grade": "mandatory",
+                "score": 4.0,
+                "reason": f"ASR 话语切换且停顿 {pause_seconds:.2f}s，语法安全",
+                "source": "validated_long_pause_boundary",
+            }
+            mandatory_break_indices.add(after_i)
+
+    # A completed aspect clause followed by a new source/range construction
+    # is a deterministic clause transition, not a pixel-layout guess:
+    # “现在四年过去了 / 从一家店到现在的23家店”.  Add it even when the
+    # punctuationless model omitted the boundary.
+    for after_i in range(last_index):
+        left_context = "".join(corrected_pieces[max(0, after_i - 11) : after_i + 1]).strip()
+        right_prefix = "".join(corrected_pieces[after_i + 1 : min(len(corrected_pieces), after_i + 6)]).strip()
+        completed_range_transition = (
+            left_context.endswith("了")
+            and right_prefix.startswith((
+                "从", "由", "不是", "并不是", "但是", "可是", "不过", "所以", "因此",
+            ))
+        )
+        completed_object_action_transition = (
+            any(left_context.casefold().endswith(term.casefold()) for term in DEFAULT_PROTECTED_TERMS)
+            and right_prefix.startswith((
+                "帮", "跑通", "重塑", "生成", "开始", "实现", "完成", "进入", "发布", "挂上",
+            ))
+        )
+        attributive_person_topic_transition = (
+            re.search(r"的(?:老板|客户|企业|院长|老师)$", left_context) is not None
+            and right_prefix.startswith(("生意", "业务", "门店", "公司", "产品", "系统"))
+        )
+        quoted_question_transition = (
+            left_context.endswith(("问我", "问你", "问他", "问她", "问我们", "问他们"))
+            and right_prefix.startswith(("你", "我", "他", "她", "你们", "我们", "他们"))
+        )
+        question_condition_transition = (
+            left_context.endswith(("不", "吗", "么"))
+            and right_prefix.startswith(("如果", "假如", "要是"))
+        )
+        condition_result_transition = (
+            any(marker in left_context for marker in ("如果", "假如", "要是"))
+            and right_prefix.startswith(("可能", "那么", "那就", "就会", "就能", "便会", "会不会"))
+        )
+        comparison_explanation_transition = (
+            left_context.endswith(("一样", "相同", "不同"))
+            and right_prefix.startswith(("不是", "并不是", "但", "但是", "不过"))
+        )
+        repeated_predicate_transition = _is_repeated_predicate_clause_boundary(
+            left_context, right_prefix
+        )
+        if repeated_predicate_transition:
+            # Dictionary segmentation may read the raw concatenation as one
+            # lexical word (for example 图画) even though the timing-free
+            # transcript is actually “……的图 / 画的都是……”. The completed
+            # clause + repeated predicate pattern is stronger evidence than
+            # that ambiguous dictionary join.
+            protected_term_breaks.discard(after_i)
+        vocative_transition = (
+            left_context.endswith(("说", "说道", "问", "问道", "喊", "喊道", "回答", "诧异", "惊讶"))
+            and re.match(
+                r"(?:(?:小|老)[\u4e00-\u9fff]|[\u4e00-\u9fff](?:总|老师|哥|姐|先生|女士|老板))",
+                right_prefix,
+            ) is not None
+        )
+        if (
+            (
+                completed_range_transition
+                or completed_object_action_transition
+                or attributive_person_topic_transition
+                or quoted_question_transition
+                or question_condition_transition
+                or condition_result_transition
+                or comparison_explanation_transition
+                or repeated_predicate_transition
+                or vocative_transition
+            )
+            and locally_safe_boundary(after_i)
+        ):
+            allowed_break_indices.add(after_i)
+            allowed_break_scores[after_i] = 4.0
+            allowed_break_meta[after_i] = {
+                **allowed_break_meta.get(after_i, {}),
+                "after_i": after_i,
+                "grade": "mandatory",
+                "score": 4.0,
+                "reason": "确定性句法检查确认前后已切换为新分句",
+                "source": "validated_clause_transition",
+            }
+            mandatory_break_indices.add(after_i)
+
+    # Consecutive completed year-duration items form a readable enumeration.
+    # This is a preferred width escape hatch, not a forced sentence boundary.
+    for after_i in range(last_index):
+        left_context = "".join(corrected_pieces[max(0, after_i - 11) : after_i + 1]).strip()
+        right_prefix = "".join(corrected_pieces[after_i + 1 : min(len(corrected_pieces), after_i + 6)]).strip()
+        if _is_time_enumeration_boundary(left_context, right_prefix) and locally_safe_boundary(after_i):
+            allowed_break_indices.add(after_i)
+            allowed_break_scores[after_i] = max(3.0, allowed_break_scores.get(after_i, 0.0))
+            allowed_break_meta[after_i] = {
+                **allowed_break_meta.get(after_i, {}),
+                "after_i": after_i,
+                "grade": "preferred",
+                "score": 3.0,
+                "reason": "连续时间枚举中的完整年份项",
+                "source": "validated_time_enumeration_boundary",
+            }
 
     def solve_split_path(start_i: int, end_i: int, candidate_ends: list[int]) -> list[dict[str, Any]]:
         ordered_ends = sorted(set(candidate_ends))
         if end_i not in ordered_ends:
             ordered_ends.append(end_i)
+        active_mandatory_breaks = {
+            index
+            for index in mandatory_break_indices.intersection(ordered_ends)
+            if locally_safe_boundary(index)
+        }
         best: dict[int, tuple[float, int | None]] = {start_i: (0.0, None)}
         for cursor in range(start_i, end_i + 1):
             if cursor not in best:
                 continue
+            next_mandatory = min(
+                (index for index in active_mandatory_breaks if cursor <= index < end_i),
+                default=None,
+            )
             for candidate_end in ordered_ends:
                 if candidate_end < cursor:
                     continue
+                if next_mandatory is not None and candidate_end > next_mandatory:
+                    break
                 text = "".join(corrected_pieces[cursor : candidate_end + 1]).strip()
+                if visible_caption_character_count(text) > MAX_AUTO_CAPTION_CHARACTERS:
+                    break
                 measured = measure_text(text, context) if context is not None else 0.0
                 if hard_width and measured > hard_width + 0.5:
                     break
@@ -1620,12 +3092,39 @@ def _materialize_holistic_index_result(
                 )
                 left_tail = corrected_pieces[candidate_end].strip()[-1:]
                 dependency_penalty = 0.9 if left_tail in {"的", "地", "得", "把", "将", "在", "让", "向", "从", "跟", "和", "与", "而", "因", "为", "可"} else 0.0
-                short_segment_penalty = 4.0 if candidate_end - cursor + 1 <= 2 and candidate_end < end_i else 0.0
-                signal_bonus = min(1.8, pause * 4.0) + (1.15 if utterance_boundary else 0.0)
+                if candidate_end < end_i and not locally_safe_boundary(candidate_end):
+                    # Local grammar is a tie-breaker, never a veto.  This keeps
+                    # a safer AI-proposed alternative ahead when one exists,
+                    # while still allowing the only physically valid model
+                    # boundary on unseen phrasing.
+                    dependency_penalty += 4.0
+                segment_token_count = candidate_end - cursor + 1
+                # Do not optimize a long phrase into “十个字 / 两个字” merely
+                # because the trailing fragment is the final range.  A genuine
+                # two-character utterance remains possible; this is a ranking
+                # penalty only, so it loses to a balanced alternative when one
+                # exists but is still used when timing/mandatory boundaries
+                # leave no other path.
+                short_segment_penalty = (
+                    8.0
+                    if segment_token_count <= 2 and (end_i - start_i + 1) > 2
+                    else 0.0
+                )
+                # Semantic quality comes exclusively from the AI boundary
+                # rating. Do not guess Chinese syntax from the first word of
+                # the next caption; that heuristic produced breaks such as
+                # “今年有 / 一批……”.
+                semantic_bonus = allowed_break_scores.get(candidate_end, 0.0) * 1.5
+                signal_bonus = min(1.8, pause * 4.0) + (1.15 if utterance_boundary else 0.0) + semantic_bonus
                 # Prefer the fewest physical splits. Pause/utterance signals
                 # choose between equally short valid paths; they must not
                 # create extra one- or two-word captions by themselves.
-                cost = best[cursor][0] + (ratio - 0.82) ** 2 * 1.4 + 3.5 + dependency_penalty + short_segment_penalty - signal_bonus
+                # A preferred micro-boundary is evidence, not an instruction
+                # to emit another caption. The base split cost must stay above
+                # the semantic bonus so adjacent micro-blocks merge whenever
+                # the combined text is still readable and fits. Real sentence
+                # boundaries retain pause/utterance evidence and still win.
+                cost = best[cursor][0] + (ratio - 0.82) ** 2 * 1.4 + 5.5 + dependency_penalty + short_segment_penalty - signal_bonus
                 previous = best.get(next_cursor)
                 if previous is None or cost < previous[0]:
                     best[next_cursor] = (cost, cursor)
@@ -1643,17 +3142,88 @@ def _materialize_holistic_index_result(
         ranges.reverse()
         return ranges
 
-    for model_caption_index, row in enumerate(captions_raw, start=1):
+    def describe_split_failure(start_i: int, end_i: int, candidate_ends: list[int]) -> str:
+        ordered_ends = sorted({*candidate_ends, end_i})
+        reachable: set[int] = {start_i}
+        furthest = start_i
+        for cursor in range(start_i, end_i + 1):
+            if cursor not in reachable:
+                continue
+            furthest = max(furthest, cursor)
+            for candidate_end in ordered_ends:
+                if candidate_end < cursor:
+                    continue
+                text = "".join(corrected_pieces[cursor : candidate_end + 1]).strip()
+                if visible_caption_character_count(text) > MAX_AUTO_CAPTION_CHARACTERS:
+                    break
+                measured = measure_text(text, context) if context is not None else 0.0
+                if hard_width and measured > hard_width + 0.5:
+                    break
+                reachable.add(candidate_end + 1)
+        conflict_end = min(end_i, furthest + MAX_AUTO_CAPTION_CHARACTERS + 8)
+        conflict = "".join(corrected_pieces[furthest : conflict_end + 1]).strip()
+        rejected_boundaries: list[str] = []
+        for after_i in sorted(allowed_break_indices):
+            if after_i < furthest or after_i > conflict_end or ai_boundary_allowed(after_i):
+                continue
+            left = "".join(corrected_pieces[max(furthest, after_i - 7) : after_i + 1]).strip()
+            right = "".join(corrected_pieces[after_i + 1 : min(end_i + 1, after_i + 9)]).strip()
+            rejected_boundaries.append(f"token {after_i}：“{left}｜{right}”")
+        required_end = min(end_i - 1, furthest + MAX_AUTO_CAPTION_CHARACTERS - 1)
+        detail = (
+            f"首个不可达 token={furthest}，冲突片段=“{conflict}”；"
+            f"本轮必须在 token {furthest}-{required_end} 内新增至少一个双向完整的边界"
+        )
+        if rejected_boundaries:
+            detail += "；以下旧边界已被确定性结构安全门拒绝，禁止重复：" + "、".join(rejected_boundaries[:4])
+        return detail
+
+    # An unsafe outer model boundary cannot be repaired while each model
+    # caption is solved independently: the solver would keep carrying that
+    # boundary as the forced end of one range. Merge adjacent source captions
+    # across such a boundary first, then solve the combined token interval.
+    # This removes the bad boundary; it does not relax any lexical rule.
+    merged_model_captions: list[dict[str, Any]] = []
+    model_cursor = 0
+    while model_cursor < len(captions_raw):
+        merged = dict(captions_raw[model_cursor])
+        merged_from = [model_cursor + 1]
+        while (
+            int(merged["end_i"]) < last_index
+            and not ai_boundary_allowed(int(merged["end_i"]))
+            and model_cursor + 1 < len(captions_raw)
+            and int(captions_raw[model_cursor + 1]["start_i"]) == int(merged["end_i"]) + 1
+        ):
+            model_cursor += 1
+            following = captions_raw[model_cursor]
+            merged["end_i"] = int(following["end_i"])
+            merged["confidence"] = min(
+                float(merged.get("confidence", 1.0) or 1.0),
+                float(following.get("confidence", 1.0) or 1.0),
+            )
+            merged_from.append(model_cursor + 1)
+        if len(merged_from) > 1:
+            merged["merged_model_captions"] = merged_from
+        merged_model_captions.append(merged)
+        model_cursor += 1
+
+    for model_caption_index, row in enumerate(merged_model_captions, start=1):
         start_i, end_i = row["start_i"], row["end_i"]
         model_text = "".join(corrected_pieces[start_i : end_i + 1]).strip()
+        model_characters = visible_caption_character_count(model_text)
         model_width = measure_text(model_text, context) if context is not None else 0.0
-        if not hard_width or model_width <= hard_width + 0.5:
-            effective_captions_raw.append(row)
+        if (
+            model_characters <= MAX_AUTO_CAPTION_CHARACTERS
+            and (not hard_width or model_width <= hard_width + 0.5)
+            and (end_i >= last_index or ai_boundary_allowed(end_i))
+            and not any(start_i <= index < end_i for index in mandatory_break_indices)
+        ):
+            effective_captions_raw.append({**row, "boundary_validation_source": "ai"})
             continue
         ai_candidate_ends = sorted(
             after_i
             for after_i in allowed_break_indices
-            if start_i <= after_i < end_i and hard_boundary_allowed(after_i)
+            if start_i <= after_i < end_i and ai_boundary_allowed(after_i)
         )
         ranges = solve_split_path(start_i, end_i, [*ai_candidate_ends, end_i])
         repair_source = "deepseek_allowed_breaks"
@@ -1665,17 +3235,44 @@ def _materialize_holistic_index_result(
             ]
             ranges = solve_split_path(start_i, end_i, [*local_candidate_ends, end_i])
             repair_source = "validated_local_pixel_wrap"
+        if not ranges and allow_local_pixel_repair:
+            # Some very narrow presets make a fully independent phrase
+            # physically impossible (for example a long attributive phrase).
+            # Relax only the dependency-tail rule; lexical word boundaries,
+            # corrections, numbers and protected terms remain inviolable.
+            relaxed_candidate_ends = [
+                after_i
+                for after_i in range(start_i, end_i)
+                if locally_safe_boundary(after_i, allow_dependency_tail=True)
+            ]
+            ranges = solve_split_path(start_i, end_i, [*relaxed_candidate_ends, end_i])
+            if ranges:
+                relaxed_dependency_breaks.update(item["end_i"] for item in ranges[:-1])
+                repair_source = "validated_local_dependency_wrap"
         if not ranges:
+            failure_detail = describe_split_failure(start_i, end_i, ai_candidate_ends)
             raise ValueError(
-                f"captions[{model_caption_index}]={model_width:.1f}px>{hard_width:.1f}px，"
+                f"captions[{model_caption_index}]={model_characters}字/{model_width:.1f}px，"
+                f"硬上限={MAX_AUTO_CAPTION_CHARACTERS}字/{hard_width:.1f}px；"
                 + (
                     "AI 与已验证本地像素边界均无法生成合法拆分路径"
                     if allow_local_pixel_repair
                     else "AI 最终断句超过真实像素硬上限；本地编译器不会新增或移动语义断点"
                 )
+                + "；" + failure_detail
             )
         for split_row in ranges:
             split_row["confidence"] = row["confidence"]
+            split_end_i = int(split_row["end_i"])
+            split_row["boundary_validation_source"] = (
+                "ai"
+                if split_end_i == end_i or split_end_i in ai_candidate_ends
+                else (
+                    "relaxed_local"
+                    if repair_source == "validated_local_dependency_wrap"
+                    else "local"
+                )
+            )
         effective_captions_raw.extend(ranges)
         repair = {
             "model_caption": model_caption_index,
@@ -1692,17 +3289,47 @@ def _materialize_holistic_index_result(
     captions: list[dict[str, Any]] = []
     semantic_breaks: list[dict[str, Any]] = []
     overflows: list[str] = []
+    character_overflows: list[str] = []
     advisory_index_overruns: list[dict[str, int]] = []
     for item_index, row in enumerate(effective_captions_raw, start=1):
         start_i, end_i = row["start_i"], row["end_i"]
         hard_end_i = int(tokens[start_i].get("hard_end_i", last_index))
         if end_i > hard_end_i:
             advisory_index_overruns.append({"caption": item_index, "end_i": end_i, "hard_end_i": hard_end_i})
-        if item_index < len(effective_captions_raw) and not hard_boundary_allowed(end_i):
-            raise ValueError(f"captions[{item_index}] 使用了非法词中或承接字边界")
+        boundary_validation_source = str(row.get("boundary_validation_source") or "ai")
+        if boundary_validation_source == "local":
+            boundary_valid = locally_safe_boundary(end_i)
+        elif boundary_validation_source == "relaxed_local":
+            boundary_valid = (
+                end_i in relaxed_dependency_breaks
+                and locally_safe_boundary(end_i, allow_dependency_tail=True)
+            )
+        else:
+            boundary_valid = ai_boundary_allowed(end_i)
+        if item_index < len(effective_captions_raw) and not boundary_valid:
+            diagnostic_left = "".join(
+                corrected_pieces[max(0, end_i - 8) : end_i + 1]
+            ).strip()
+            diagnostic_right = "".join(
+                corrected_pieces[end_i + 1 : min(len(corrected_pieces), end_i + 10)]
+            ).strip()
+            raise ValueError(
+                f"captions[{item_index}] 使用了非法词中或承接字边界："
+                f"token={end_i}，source={boundary_validation_source}，"
+                f"文本=“{diagnostic_left}｜{diagnostic_right}”，"
+                f"ai_safe={ai_boundary_allowed(end_i)}，"
+                f"local_safe={locally_safe_boundary(end_i)}，"
+                f"relaxed_safe={locally_safe_boundary(end_i, allow_dependency_tail=True)}，"
+                f"protected={end_i in protected_term_breaks}"
+            )
         display_text = "".join(corrected_pieces[start_i : end_i + 1]).strip()
         if not display_text:
             raise ValueError(f"captions[{item_index}] 本地重建后为空")
+        visible_characters = visible_caption_character_count(display_text)
+        if visible_characters > MAX_AUTO_CAPTION_CHARACTERS:
+            character_overflows.append(
+                f"captions[{item_index}]={visible_characters}字>{MAX_AUTO_CAPTION_CHARACTERS}字 文本={display_text}"
+            )
         measured = measure_text(display_text, context) if context is not None else 0.0
         if hard_width and measured > hard_width + 0.5:
             overflows.append(f"captions[{item_index}]={measured:.1f}px>{hard_width:.1f}px")
@@ -1718,8 +3345,9 @@ def _materialize_holistic_index_result(
         captions.append(caption)
         if item_index < len(effective_captions_raw):
             semantic_breaks.append({"after_i": end_i, "confidence": 1.0, "reason": "DeepSeek 索引断句"})
-    if overflows:
-        raise ValueError("字幕真实像素超宽（请一次修正全部项目）：" + "；".join(overflows))
+    if character_overflows or overflows:
+        details = [*character_overflows, *overflows]
+        raise ValueError("字幕硬限制未通过（请一次修正全部项目）：" + "；".join(details))
 
     validation = {
         "valid": True,
@@ -1729,6 +3357,9 @@ def _materialize_holistic_index_result(
         "caption_token_count": len(caption_indices),
         "deleted_token_count": len(deleted_indices),
         "pixel_overflows": 0,
+        "character_overflows": 0,
+        "hard_max_characters": MAX_AUTO_CAPTION_CHARACTERS,
+        "lexical_boundary_source": lexical_boundary_source,
         "advisory_index_overruns": advisory_index_overruns,
         "ai_break_repairs": ai_break_repairs,
         "validated_local_repairs": validated_local_repairs,
@@ -1745,7 +3376,14 @@ def _materialize_holistic_index_result(
         "final_sentences": captions,
         "break_hints": [],
         "allowed_breaks": [
-            {"after_token_id": str(tokens[index].get("id") or ""), "after_i": index, "confidence": 1.0, "reason": "DeepSeek 允许的备用语义边界"}
+            {
+                "after_token_id": str(tokens[index].get("id") or ""),
+                "after_i": index,
+                "confidence": 1.0,
+                "grade": str(allowed_break_meta.get(index, {}).get("grade") or "acceptable"),
+                "score": float(allowed_break_scores.get(index, 2.0)),
+                "reason": str(allowed_break_meta.get(index, {}).get("reason") or "DeepSeek 已评定语义边界"),
+            }
             for index in sorted(allowed_break_indices)
         ],
         "forbidden_breaks": [],

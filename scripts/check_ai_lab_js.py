@@ -35,8 +35,9 @@ def main() -> int:
     required = [
         'id="lab-source-video"',
         'data-prompt="candidate"',
-        'data-prompt="review"',
-        'data-prompt="pro_review"',
+        'data-prompt="caption"',
+        "Pro · 语义编辑",
+        "Flash · 字幕断句",
         "productionPrompts",
         "draftPrompts",
         "renderDecisions",
@@ -46,6 +47,10 @@ def main() -> int:
     missing = [fragment for fragment in required if fragment not in html]
     if missing:
         print(f"AI lab page is missing required fragment(s): {', '.join(missing)}")
+        return 1
+    retired = [fragment for fragment in (">独立复核<", ">疑难复核<") if fragment in html]
+    if retired:
+        print(f"AI lab still exposes retired Markdown-stage tab(s): {', '.join(retired)}")
         return 1
 
     scripts = [match.group(1) for match in SCRIPT_RE.finditer(html)]

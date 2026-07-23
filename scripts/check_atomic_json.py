@@ -12,7 +12,7 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
-from safe_json import write_json_file  # noqa: E402
+from safe_json import read_json_file, write_json_file  # noqa: E402
 
 
 def main() -> int:
@@ -40,6 +40,21 @@ def main() -> int:
         payload = json.loads(target.read_text(encoding="utf-8"))
         assert payload == {"status": "running", "attempt": 4}
         assert attempts == 4
+
+        real_read_text = Path.read_text
+        read_attempts = 0
+
+        def flaky_read_text(path: Path, *args, **kwargs) -> str:
+            nonlocal read_attempts
+            read_attempts += 1
+            if read_attempts <= 3:
+                raise PermissionError(13, "simulated transient Windows read lock")
+            return real_read_text(path, *args, **kwargs)
+
+        with patch("safe_json.Path.read_text", new=flaky_read_text):
+            retried_payload = read_json_file(target, initial_delay=0.001)
+        assert retried_payload == {"status": "running", "attempt": 4}
+        assert read_attempts == 4
 
         errors: list[Exception] = []
 

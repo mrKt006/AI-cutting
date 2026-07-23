@@ -27,7 +27,7 @@
         <div>
           <p class="section-kicker">开发与验收 · {{ prompt_version }}</p>
           <h1>AI 字幕实验室</h1>
-          <p>用真实音视频逐项检查候选、独立复核、疑难升级与字幕规划；实验结果不会覆盖原任务。</p>
+          <p>用真实音视频检查当前生产链路：Pro 语义编辑 → Flash 字幕断句；实验结果不会覆盖原任务。</p>
         </div>
         <div id="run-state" class="lab-run-state idle" role="status" aria-live="polite">等待运行</div>
       </header>
@@ -48,26 +48,36 @@
       <div class="lab-grid">
         <section class="lab-panel lab-prompt-panel" aria-labelledby="prompt-title">
           <div class="lab-panel-head">
-            <div><span class="lab-step">规则</span><h2 id="prompt-title">原片与规则</h2></div>
+            <div><span class="lab-step">真实调用</span><h2 id="prompt-title">生产提示词</h2></div>
             <div class="lab-head-actions">
               <button id="reset-prompt" class="ghost-button small" type="button">恢复生产版</button>
               <button id="copy-prompt" class="ghost-button small" type="button">复制</button>
             </div>
           </div>
           <video id="lab-source-video" class="lab-source-video" controls preload="metadata" playsinline hidden></video>
-          <div class="lab-prompt-tabs" role="tablist" aria-label="语义阶段提示词">
+          <div class="lab-prompt-tabs" role="tablist" aria-label="实际执行阶段提示词">
+            {% if ai_lab_protocol == 'anchored-markdown-v2' %}
+            <button class="lab-prompt-tab is-active" type="button" role="tab" aria-selected="true" data-prompt="candidate">① Pro · 语义编辑</button>
+            <button class="lab-prompt-tab" type="button" role="tab" aria-selected="false" data-prompt="caption">② Flash · 字幕断句</button>
+            {% else %}
             <button class="lab-prompt-tab is-active" type="button" role="tab" aria-selected="true" data-prompt="candidate">候选发现</button>
             <button class="lab-prompt-tab" type="button" role="tab" aria-selected="false" data-prompt="review">独立复核</button>
             <button class="lab-prompt-tab" type="button" role="tab" aria-selected="false" data-prompt="pro_review">疑难复核</button>
+            <button class="lab-prompt-tab" type="button" role="tab" aria-selected="false" data-prompt="caption">字幕断句</button>
+            {% endif %}
           </div>
-          <label class="sr-only" for="prompt-editor">当前语义阶段系统提示词</label>
+          <label class="sr-only" for="prompt-editor">当前实际执行阶段的完整系统提示词</label>
           <textarea id="prompt-editor" class="lab-prompt-editor" spellcheck="false"></textarea>
           <div class="lab-prompt-foot">
             <span id="prompt-count">0 字</span>
             <span>Ctrl + Enter 运行</span>
           </div>
-          <button id="run-lab" class="primary-button lab-run-button" type="button">运行完整语义链路</button>
-          <p class="lab-safety-note">Flash 负责候选和常规复核，Pro 只处理疑难项。密钥不会进入浏览器；不确定删除会保留原话。</p>
+          <button id="run-lab" class="primary-button lab-run-button" type="button">运行 Pro → Flash</button>
+          {% if ai_lab_protocol == 'anchored-markdown-v2' %}
+          <p class="lab-safety-note">这里展示并提交生产实际使用的两份完整提示词：Pro 开启思考做语义编辑，Flash 关闭思考做字幕断句。页面中修改的内容会原样用于本次实验运行。</p>
+          {% else %}
+          <p class="lab-safety-note">当前设置使用旧版结构化决策协议，因此仍显示候选、独立复核和疑难复核阶段。</p>
+          {% endif %}
         </section>
 
         <section class="lab-panel lab-result-panel" aria-labelledby="result-title">
@@ -105,11 +115,11 @@
             <button class="lab-tab" role="tab" aria-selected="false" aria-controls="response-pane" id="response-tab" type="button">AI 原始返回</button>
           </div>
           <section id="request-pane" class="lab-code-pane" role="tabpanel" aria-labelledby="request-tab">
-            <p>语义阶段只包含不可变 token、有效停顿、置信度、风险和业务词典；不包含字体、封面或 API Key。</p>
+            <p>运行前显示 Pro 的真实用户消息；运行后显示 Pro 与 Flash 两次调用各自的真实用户消息、模型和思考开关。系统提示词就是左侧当前页签中的完整文本。</p>
             <pre id="request-json">正在载入真实 token…</pre>
           </section>
           <section id="response-pane" class="lab-code-pane" role="tabpanel" aria-labelledby="response-tab" hidden>
-            <p>这里保留模型原样标注文案，便于检查字幕、删除和纠错标记。</p>
+            <p>这里按调用阶段保留模型原始正文、结束原因、token 与空响应重试记录。</p>
             <pre id="response-json">尚未运行</pre>
           </section>
         </aside>
@@ -174,13 +184,14 @@
       runState.textContent = text;
       runState.className = `lab-run-state ${kind}`;
     };
-    const showFacts = (source, configured, model) => {
+    const showFacts = (source, configured, stages) => {
       sourceFacts.innerHTML = [
         `<span><strong>${source.token_count}</strong> tokens</span>`,
         `<span><strong>${source.width}×${source.height}</strong> 画面</span>`,
         `<span><strong>${source.preset_name}</strong> 预设</span>`,
         `<span><strong>${Math.round(source.hard_width_px || 0)}px</strong> 硬宽度</span>`,
-        `<span class="${configured ? "is-ready" : "is-missing"}">${configured ? model + " 已配置" : "DeepSeek 未配置"}</span>`,
+        ...(stages || []).map((stage) => `<span><strong>${stage.order}. ${escapeHtml(stage.model)}</strong> ${escapeHtml(stage.key === "candidate" ? "语义编辑" : stage.key === "caption" ? "字幕断句" : stage.label)} · 思考${escapeHtml(stage.thinking)}</span>`),
+        `<span class="${configured ? "is-ready" : "is-missing"}">${configured ? "两阶段模型均已配置" : "DeepSeek 未配置"}</span>`,
       ].join("");
     };
     async function loadContext({keepPrompt = true} = {}) {
@@ -204,7 +215,7 @@
           showPrompt("candidate");
         }
         requestJson.textContent = formatJson(data.request_input);
-        showFacts(data.source, data.configured, data.model);
+        showFacts(data.source, data.configured, data.execution_stages);
         if (data.source.video_url) {
           sourceVideo.src = data.source.video_url;
           sourceVideo.hidden = false;
@@ -360,7 +371,7 @@
         setRunState(error.message || "运行失败", "failed");
       } finally {
         runButton.disabled = false;
-        runButton.textContent = "运行完整语义链路";
+        runButton.textContent = sourceContext?.protocol === "anchored-markdown-v2" ? "运行 Pro → Flash" : "运行完整语义链路";
       }
     }
     document.getElementById("reset-prompt").addEventListener("click", () => {

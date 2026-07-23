@@ -11,6 +11,7 @@ import struct
 import subprocess
 import sys
 import threading
+import time
 import traceback
 import uuid
 import wave
@@ -42,12 +43,22 @@ from style_presets import (  # noqa: E402
     subtitle_to_ass_style,
 )
 from subtitle_layout import build_layout_capacity, analysis_break_sets, segment_tokens, text_overflows, tokens_from_text, wrap_title_text  # noqa: E402
-from anchored_edit_plan import ANCHORED_EDIT_PROMPT, CAPTION_ONLY_PROMPT, build_anchored_request  # noqa: E402
+from anchored_edit_plan import ANCHORED_EDIT_PROMPT, build_anchored_request  # noqa: E402
+from caption_planner import CAPTION_WINDOW_PROMPT, CAPTION_WINDOW_PROMPT_VERSION  # noqa: E402
 from llm_analysis import (  # noqa: E402
     PROMPT_VERSION,
     analyze_transcript,
     apply_high_confidence_corrections,
     build_holistic_request,
+)
+from markdown_edit import (  # noqa: E402
+    CAPTION_MARKDOWN_PROMPT,
+    MARKDOWN_CAPTION_PROMPT_VERSION,
+    MARKDOWN_PROTOCOL_VERSION,
+    MARKDOWN_SEMANTIC_PROMPT_VERSION,
+    SEMANTIC_MARKDOWN_PROMPT,
+    build_markdown_lines,
+    markdown_source,
 )
 from semantic_edit import (  # noqa: E402
     CANDIDATE_PROMPT,
@@ -63,6 +74,12 @@ from transcript_document import (  # noqa: E402
     ParsedTranscriptDocument,
     TranscriptDocumentError,
     parse_transcript_document,
+)
+
+
+AI_LAB_PROMPT_VERSION = (
+    f"{MARKDOWN_SEMANTIC_PROMPT_VERSION}+{MARKDOWN_CAPTION_PROMPT_VERSION}"
+    f"+compat-{SEMANTIC_PROMPT_VERSION}+{CAPTION_WINDOW_PROMPT_VERSION}"
 )
 
 
@@ -245,8 +262,11 @@ def _job_has_required_resume_credentials(job_dir: Path, job: dict[str, Any], set
         for item in pending_items
     )
     has_volc = bool(
-        (settings.get("volc_app_id") or os.environ.get("VOLC_APP_ID"))
-        and (settings.get("volc_access_token") or os.environ.get("VOLC_ACCESS_TOKEN"))
+        (settings.get("volc_api_key") or os.environ.get("VOLC_API_KEY"))
+        or (
+            (settings.get("volc_app_id") or os.environ.get("VOLC_APP_ID"))
+            and (settings.get("volc_access_token") or os.environ.get("VOLC_ACCESS_TOKEN"))
+        )
     )
     return all_asr_cached or has_volc
 
@@ -354,6 +374,8 @@ def evaluation_page(request: Request) -> HTMLResponse:
 @app.get("/ai-lab", response_class=HTMLResponse)
 def ai_lab_page(request: Request, job_id: str = "", item: str = "001") -> HTMLResponse:
     samples = _ai_lab_samples()
+    settings = _load_settings()
+    protocol = str(settings.get("llm_protocol") or MARKDOWN_PROTOCOL_VERSION)
     selected_job_id = job_id if any(row["job_id"] == job_id and row["item_id"] == item for row in samples) else ""
     if not selected_job_id and samples:
         selected_job_id = samples[0]["job_id"]
@@ -366,7 +388,8 @@ def ai_lab_page(request: Request, job_id: str = "", item: str = "001") -> HTMLRe
             "samples": samples,
             "selected_job_id": selected_job_id,
             "selected_item_id": item,
-            "prompt_version": SEMANTIC_PROMPT_VERSION,
+            "prompt_version": AI_LAB_PROMPT_VERSION,
+            "ai_lab_protocol": protocol,
         },
     )
 
@@ -374,6 +397,8 @@ def ai_lab_page(request: Request, job_id: str = "", item: str = "001") -> HTMLRe
 @app.get("/api/ai-lab/context")
 def api_ai_lab_context(job_id: str, item: str = "001") -> dict[str, Any]:
     source = _load_ai_lab_source(job_id, item)
+    settings = _load_settings()
+    protocol = str(settings.get("llm_protocol") or MARKDOWN_PROTOCOL_VERSION)
     physical_request, validation_tokens = build_holistic_request(
         source["tokens"],
         layout=source["capacity"],
@@ -382,23 +407,107 @@ def api_ai_lab_context(job_id: str, item: str = "001") -> dict[str, Any]:
         height=source["height"],
     )
     request_input = build_anchored_request(physical_request, validation_tokens)
-    settings = _load_settings()
+    if protocol == MARKDOWN_PROTOCOL_VERSION:
+        semantic_prompt = SEMANTIC_MARKDOWN_PROMPT
+        caption_prompt = CAPTION_MARKDOWN_PROMPT
+        prompts = {
+            "candidate": semantic_prompt,
+            "caption": caption_prompt,
+        }
+        semantic_input = markdown_source(
+            build_markdown_lines(
+                validation_tokens,
+                prefix="M",
+                max_characters=120,
+                pause_marker_ms=80,
+                split_on_utterance=False,
+                split_on_long_pause=True,
+                pause_split_ms=300,
+                min_characters_before_pause_break=48,
+            )
+        )
+    else:
+        semantic_prompt = CANDIDATE_PROMPT
+        caption_prompt = CAPTION_WINDOW_PROMPT
+        prompts = {
+            "candidate": semantic_prompt,
+            "review": REVIEW_PROMPT,
+            "pro_review": PRO_REVIEW_PROMPT,
+            "caption": caption_prompt,
+        }
+        semantic_input = build_semantic_source(
+            validation_tokens, list(settings.get("business_terms") or [])
+        )
+    fast_model = str(settings.get("llm_fast_model") or "deepseek-v4-flash")
+    reasoning_model = str(settings.get("llm_reasoning_model") or "deepseek-v4-pro")
     return {
         "ok": True,
         "source": source["public"],
-        "prompt": CANDIDATE_PROMPT,
-        "prompts": {
-            "candidate": CANDIDATE_PROMPT,
-            "review": REVIEW_PROMPT,
-            "pro_review": PRO_REVIEW_PROMPT,
-            "caption": CAPTION_ONLY_PROMPT,
-        },
-        "prompt_version": SEMANTIC_PROMPT_VERSION,
+        "protocol": protocol,
+        "prompt": semantic_prompt,
+        "prompts": prompts,
+        "execution_stages": (
+            [
+                {
+                    "order": 1,
+                    "key": "candidate",
+                    "label": "Pro · 语义编辑",
+                    "model": reasoning_model,
+                    "thinking": "开启",
+                    "input": "完整 ASR 原文、真实停顿、@M 技术锚点",
+                },
+                {
+                    "order": 2,
+                    "key": "caption",
+                    "label": "Flash · 字幕断句",
+                    "model": fast_model,
+                    "thinking": "关闭",
+                    "input": "Pro 清理后的全文、真实停顿、@C 技术锚点",
+                },
+            ]
+            if protocol == MARKDOWN_PROTOCOL_VERSION
+            else [
+                {
+                    "order": 1,
+                    "key": "candidate",
+                    "label": "Flash · 候选发现",
+                    "model": fast_model,
+                    "thinking": "开启",
+                    "input": "旧版结构化语义输入",
+                },
+                {
+                    "order": 2,
+                    "key": "review",
+                    "label": "Flash · 独立复核",
+                    "model": fast_model,
+                    "thinking": "开启",
+                    "input": "旧版候选复核窗口",
+                },
+                {
+                    "order": 3,
+                    "key": "pro_review",
+                    "label": "Pro · 疑难复核",
+                    "model": reasoning_model,
+                    "thinking": "开启",
+                    "input": "旧版高风险候选",
+                },
+                {
+                    "order": 4,
+                    "key": "caption",
+                    "label": "字幕规划",
+                    "model": fast_model,
+                    "thinking": "开启",
+                    "input": "旧版字幕规划窗口",
+                },
+            ]
+        ),
+        "prompt_version": AI_LAB_PROMPT_VERSION,
         "request_input": {
-            "semantic": build_semantic_source(validation_tokens, list(settings.get("business_terms") or [])),
+            "semantic": semantic_input,
             "caption_capacity": request_input.get("layout") or {},
         },
-        "model": str(settings.get("llm_fast_model") or "deepseek-v4-flash"),
+        "model": fast_model,
+        "models": {"semantic": reasoning_model, "caption": fast_model},
         "configured": bool(settings.get("llm_base_url") and settings.get("llm_api_key")),
     }
 
@@ -415,7 +524,7 @@ async def api_ai_lab_run(request: Request) -> dict[str, Any]:
         raise HTTPException(status_code=400, detail="提示词不能为空")
     if len(prompt) > 40000:
         raise HTTPException(status_code=400, detail="提示词不能超过 40000 个字符")
-    if client_prompt_version != SEMANTIC_PROMPT_VERSION:
+    if client_prompt_version != AI_LAB_PROMPT_VERSION:
         raise HTTPException(
             status_code=409,
             detail="AI 实验室页面版本已更新，请刷新页面后重新运行；旧提示词没有发送给 DeepSeek",
@@ -441,11 +550,17 @@ async def api_ai_lab_run(request: Request) -> dict[str, Any]:
         include_debug=True,
         fast_model=str(settings.get("llm_fast_model") or "deepseek-v4-flash"),
         reasoning_model=str(settings.get("llm_reasoning_model") or "deepseek-v4-pro"),
+        protocol=str(settings.get("llm_protocol") or MARKDOWN_PROTOCOL_VERSION),
         business_terms=list(settings.get("business_terms") or []),
         semantic_prompts={
             "candidate": prompt,
             "review": str(prompt_values.get("review") or REVIEW_PROMPT),
             "pro_review": str(prompt_values.get("pro_review") or PRO_REVIEW_PROMPT),
+            "caption": str(prompt_values.get("caption") or CAPTION_WINDOW_PROMPT),
+            "markdown_semantic": prompt,
+            "markdown_caption": str(
+                prompt_values.get("caption") or CAPTION_MARKDOWN_PROMPT
+            ),
         },
     )
     token_rows = source["tokens"]
@@ -549,10 +664,10 @@ async def api_ai_lab_run(request: Request) -> dict[str, Any]:
         "latency_ms": analysis.get("latency_ms", 0),
         "attempt_count": int(analysis.get("attempt_count") or 0),
         "api_calls": int(analysis.get("api_calls") or 0),
-        "prompt_version": analysis.get("prompt_version") or SEMANTIC_PROMPT_VERSION,
+        "prompt_version": analysis.get("prompt_version") or AI_LAB_PROMPT_VERSION,
         "retry_errors": list(analysis.get("retry_errors") or []),
         "usage": analysis.get("usage") or {},
-        "stage_traces": semantic_decisions.get("decision_traces", []),
+        "stage_traces": analysis.get("decision_traces", []),
         "request_input": analysis.get("debug_request") or {},
         "raw_response": analysis.get("raw_response") or "",
         "captions": captions,
@@ -561,6 +676,10 @@ async def api_ai_lab_run(request: Request) -> dict[str, Any]:
         "semantic_decisions": semantic_decisions,
         "semantic_operations": semantic_operations,
         "semantic_quality_status": analysis.get("semantic_quality_status", "blocked"),
+        "semantic_line_failures": list(
+            (semantic_decisions.get("validation") or {}).get("line_failures") or []
+        ),
+        "caption_line_failures": list(validation.get("caption_line_failures") or []),
         "uncertain_operations": semantic_decisions.get("uncertain_operations", []),
         "rejected_operations": semantic_decisions.get("rejected_operations", []),
         "reviews": semantic_decisions.get("reviews", []),
@@ -590,8 +709,9 @@ def settings_page(request: Request) -> HTMLResponse:
 async def save_settings(
     volc_app_id: str = Form(""),
     volc_access_token: str = Form(""),
-    volc_asr_mode: str = Form("bigmodel_flash"),
-    volc_resource_id: str = Form("volc.bigasr.auc_turbo"),
+    volc_api_key: str = Form(""),
+    volc_asr_mode: str = Form("bigmodel_standard"),
+    volc_resource_id: str = Form(""),
     volc_boosting_table_id: str = Form(""),
     volc_boosting_table_name: str = Form(""),
     business_terms: str = Form(""),
@@ -602,17 +722,20 @@ async def save_settings(
     llm_model: str = Form(""),
     llm_fast_model: str = Form(""),
     llm_reasoning_model: str = Form(""),
+    llm_protocol: str = Form("anchored-markdown-v2"),
     llm_api_key: str = Form(""),
 ) -> RedirectResponse:
     existing = _load_settings()
     token = volc_access_token.strip() or existing.get("volc_access_token", "")
+    api_key = volc_api_key.strip() or existing.get("volc_api_key", "")
     llm_key = llm_api_key.strip() or existing.get("llm_api_key", "")
     _save_settings(
         {
             "volc_app_id": volc_app_id.strip(),
             "volc_access_token": token,
-            "volc_asr_mode": volc_asr_mode if volc_asr_mode in {"bigmodel_flash", "legacy_subtitle"} else "bigmodel_flash",
-            "volc_resource_id": volc_resource_id.strip() or "volc.bigasr.auc_turbo",
+            "volc_api_key": api_key,
+            "volc_asr_mode": volc_asr_mode if volc_asr_mode in {"bigmodel_standard", "bigmodel_flash", "legacy_subtitle"} else "bigmodel_standard",
+            "volc_resource_id": volc_resource_id.strip(),
             "volc_boosting_table_id": volc_boosting_table_id.strip(),
             "volc_boosting_table_name": volc_boosting_table_name.strip(),
             "business_terms": _normalize_business_terms(business_terms),
@@ -623,6 +746,11 @@ async def save_settings(
             "llm_model": llm_model.strip(),
             "llm_fast_model": llm_fast_model.strip() or llm_model.strip() or "deepseek-v4-flash",
             "llm_reasoning_model": llm_reasoning_model.strip() or "deepseek-v4-pro",
+            "llm_protocol": (
+                llm_protocol
+                if llm_protocol in {"anchored-markdown-v2", "semantic-json-v1"}
+                else "anchored-markdown-v2"
+            ),
             "llm_api_key": llm_key,
         }
     )
@@ -933,10 +1061,16 @@ async def create_job(
     if not runtime["ffmpeg_ready"]:
         detail = runtime.get("ffmpeg_error") or "本机未检测到 FFmpeg / FFprobe"
         raise HTTPException(status_code=400, detail=f"视频运行环境不可用：{detail}")
-    has_env_creds = bool(os.environ.get("VOLC_APP_ID") and os.environ.get("VOLC_ACCESS_TOKEN"))
-    has_saved_creds = bool(settings.get("volc_app_id") and settings.get("volc_access_token"))
+    has_env_creds = bool(
+        os.environ.get("VOLC_API_KEY")
+        or (os.environ.get("VOLC_APP_ID") and os.environ.get("VOLC_ACCESS_TOKEN"))
+    )
+    has_saved_creds = bool(
+        settings.get("volc_api_key")
+        or (settings.get("volc_app_id") and settings.get("volc_access_token"))
+    )
     if not has_env_creds and not has_saved_creds:
-        raise HTTPException(status_code=400, detail="火山引擎模式需要先在设置页填写 APP ID 和 Access Token")
+        raise HTTPException(status_code=400, detail="请先在设置页填写豆包语音 API Key，或旧版 APP ID + Access Token")
     videos = [item for item in video if item and item.filename]
     for raw_path in re.split(r"[\r\n]+", local_video_paths.strip()):
         if not raw_path.strip():
@@ -1086,8 +1220,9 @@ async def create_job(
         "llm_model": str(settings.get("llm_model") or ""),
         "llm_fast_model": str(settings.get("llm_fast_model") or "deepseek-v4-flash"),
         "llm_reasoning_model": str(settings.get("llm_reasoning_model") or "deepseek-v4-pro"),
-        "volc_asr_mode": str(settings.get("volc_asr_mode") or "bigmodel_flash"),
-        "volc_resource_id": str(settings.get("volc_resource_id") or "volc.bigasr.auc_turbo"),
+        "llm_protocol": str(settings.get("llm_protocol") or "anchored-markdown-v2"),
+        "volc_asr_mode": str(settings.get("volc_asr_mode") or "bigmodel_standard"),
+        "volc_resource_id": str(settings.get("volc_resource_id") or ""),
         "volc_boosting_table_id": str(settings.get("volc_boosting_table_id") or ""),
         "volc_boosting_table_name": str(settings.get("volc_boosting_table_name") or ""),
         "business_terms": list(settings.get("business_terms") or []),
@@ -1115,10 +1250,11 @@ async def create_job(
             "log": [],
         },
     )
-    if settings.get("volc_app_id") or settings.get("volc_access_token") or settings.get("llm_api_key"):
+    if settings.get("volc_api_key") or settings.get("volc_app_id") or settings.get("volc_access_token") or settings.get("llm_api_key"):
         JOB_SECRETS[job_id] = {
             "VOLC_APP_ID": settings.get("volc_app_id", ""),
             "VOLC_ACCESS_TOKEN": settings.get("volc_access_token", ""),
+            "VOLC_API_KEY": settings.get("volc_api_key", ""),
             "AI_CUTTING_LLM_API_KEY": settings.get("llm_api_key", ""),
         }
 
@@ -1204,8 +1340,12 @@ def resume_job(job_id: str) -> RedirectResponse:
         for item in pending_items
     )
     has_volc = bool(
-        (settings.get("volc_app_id") or os.environ.get("VOLC_APP_ID"))
-        and (settings.get("volc_access_token") or os.environ.get("VOLC_ACCESS_TOKEN"))
+        settings.get("volc_api_key")
+        or os.environ.get("VOLC_API_KEY")
+        or (
+            (settings.get("volc_app_id") or os.environ.get("VOLC_APP_ID"))
+            and (settings.get("volc_access_token") or os.environ.get("VOLC_ACCESS_TOKEN"))
+        )
     )
     if needs_asr and not has_volc:
         raise HTTPException(status_code=400, detail="继续任务前请先在设置页配置火山 APP ID 和 Access Token")
@@ -1238,6 +1378,7 @@ def retry_job(job_id: str) -> RedirectResponse:
         raise HTTPException(status_code=400, detail=f"视频运行环境不可用：{runtime.get('ffmpeg_error') or 'FFmpeg 自检失败'}")
     volc_app_id = settings.get("volc_app_id") or os.environ.get("VOLC_APP_ID") or ""
     volc_token = settings.get("volc_access_token") or os.environ.get("VOLC_ACCESS_TOKEN") or ""
+    volc_api_key = settings.get("volc_api_key") or os.environ.get("VOLC_API_KEY") or ""
 
     pending = 0
     for item in job.get("params", {}).get("items", []):
@@ -1261,8 +1402,8 @@ def retry_job(job_id: str) -> RedirectResponse:
     pack_only = pending == 0 and job.get("status") == "failed" and bool(job.get("params", {}).get("items"))
     if not pending and not pack_only:
         raise HTTPException(status_code=409, detail="这个任务没有需要重新处理的视频")
-    if pending and (not volc_app_id or not volc_token):
-        raise HTTPException(status_code=400, detail="重新处理前请先在设置页配置火山 APP ID 和 Access Token")
+    if pending and not volc_api_key and (not volc_app_id or not volc_token):
+        raise HTTPException(status_code=400, detail="重新处理前请先配置豆包语音 API Key，或旧版 APP ID + Access Token")
 
     job["status"] = "queued"
     job["stage"] = "queued"
@@ -1276,6 +1417,7 @@ def retry_job(job_id: str) -> RedirectResponse:
     JOB_SECRETS[job_id] = {
         "VOLC_APP_ID": str(volc_app_id),
         "VOLC_ACCESS_TOKEN": str(volc_token),
+        "VOLC_API_KEY": str(volc_api_key),
         "AI_CUTTING_LLM_API_KEY": str(settings.get("llm_api_key") or ""),
     }
     threading.Thread(target=_run_job, args=(job_id,), daemon=True).start()
@@ -1499,6 +1641,7 @@ async def api_reanalyze_subtitles(job_id: str, request: Request, item: str = "00
             height=height,
             fast_model=str(settings.get("llm_fast_model") or "deepseek-v4-flash"),
             reasoning_model=str(settings.get("llm_reasoning_model") or "deepseek-v4-pro"),
+            protocol=str(settings.get("llm_protocol") or "anchored-markdown-v2"),
             business_terms=list(settings.get("business_terms") or []),
         )
         if analysis.get("status") != "ok":
@@ -1561,6 +1704,7 @@ async def api_reflow_subtitles(job_id: str, request: Request, item: str = "001")
                 height=height,
                 fast_model=str(settings.get("llm_fast_model") or "deepseek-v4-flash"),
                 reasoning_model=str(settings.get("llm_reasoning_model") or "deepseek-v4-pro"),
+                protocol=str(settings.get("llm_protocol") or "anchored-markdown-v2"),
                 business_terms=list(settings.get("business_terms") or []),
             )
             if analysis.get("status") != "ok":
@@ -1828,9 +1972,9 @@ def _run_job(job_id: str) -> None:
                 "--output-profile",
                 params.get("output_profile") or "legacy",
                 "--volc-asr-mode",
-                params.get("volc_asr_mode") or "bigmodel_flash",
+                params.get("volc_asr_mode") or "bigmodel_standard",
                 "--volc-resource-id",
-                params.get("volc_resource_id") or "volc.bigasr.auc_turbo",
+                params.get("volc_resource_id") or "",
             ]
             if params.get("volc_boosting_table_id"):
                 cmd.extend(["--volc-boosting-table-id", params["volc_boosting_table_id"]])
@@ -1852,6 +1996,8 @@ def _run_job(job_id: str) -> None:
                         params.get("llm_fast_model") or "deepseek-v4-flash",
                         "--llm-reasoning-model",
                         params.get("llm_reasoning_model") or "deepseek-v4-pro",
+                        "--llm-protocol",
+                        params.get("llm_protocol") or "anchored-markdown-v2",
                         "--business-terms",
                         "\n".join(params.get("business_terms") or []),
                     ]
@@ -1936,7 +2082,15 @@ def _run_job(job_id: str) -> None:
         zip_path = _build_job_zip(job_dir, items)
         outputs = {"batch_zip": str(zip_path)}
         usage = _aggregate_job_usage(items, zip_path)
-        _update_job(job_dir, status="done", stage="done", message="处理完成，已生成 ZIP", outputs=outputs, usage=usage)
+        _update_job(
+            job_dir,
+            status="done",
+            stage="done",
+            error=None,
+            message="处理完成，已生成 ZIP",
+            outputs=outputs,
+            usage=usage,
+        )
         threading.Thread(target=_prewarm_job_editor_assets, args=(job_id,), daemon=True).start()
     except Exception as exc:
         _update_job(job_dir, status="failed", stage="failed", error=str(exc), message=f"失败: {exc}")
@@ -2099,16 +2253,30 @@ def _directory_bytes(path: Path) -> int:
 def _build_job_zip(job_dir: Path, items: list[dict[str, Any]]) -> Path:
     zip_path = job_dir / "output" / "批量结果.zip"
     zip_path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = zip_path.with_name(f".{zip_path.name}.tmp")
-    with zipfile.ZipFile(temporary, "w", compression=zipfile.ZIP_DEFLATED) as archive:
-        for item in items:
-            output_dir = Path(item["output_dir"])
-            folder = _safe_zip_folder(item.get("title") or item.get("id") or "video")
-            for path in output_dir.glob("*"):
-                if path.is_file():
-                    archive.write(path, arcname=f"{folder}/{path.name}")
-    temporary.replace(zip_path)
-    return zip_path
+    temporary = zip_path.with_name(
+        f".{zip_path.name}.{os.getpid()}.{threading.get_ident()}.{uuid.uuid4().hex}.tmp"
+    )
+    try:
+        with zipfile.ZipFile(temporary, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+            for item in items:
+                output_dir = Path(item["output_dir"])
+                folder = _safe_zip_folder(item.get("title") or item.get("id") or "video")
+                for path in output_dir.glob("*"):
+                    if path.is_file():
+                        archive.write(path, arcname=f"{folder}/{path.name}")
+        for attempt in range(8):
+            try:
+                os.replace(temporary, zip_path)
+                return zip_path
+            except PermissionError:
+                if attempt == 7:
+                    raise
+                time.sleep(0.025 * (2**attempt))
+    finally:
+        try:
+            temporary.unlink(missing_ok=True)
+        except OSError:
+            pass
 
 
 def _safe_zip_folder(value: str) -> str:
@@ -2223,6 +2391,7 @@ def _set_job_secrets(job_id: str, settings: dict[str, Any]) -> None:
     JOB_SECRETS[job_id] = {
         "VOLC_APP_ID": str(settings.get("volc_app_id") or os.environ.get("VOLC_APP_ID") or ""),
         "VOLC_ACCESS_TOKEN": str(settings.get("volc_access_token") or os.environ.get("VOLC_ACCESS_TOKEN") or ""),
+        "VOLC_API_KEY": str(settings.get("volc_api_key") or os.environ.get("VOLC_API_KEY") or ""),
         "AI_CUTTING_LLM_API_KEY": str(settings.get("llm_api_key") or ""),
     }
 
@@ -4300,7 +4469,9 @@ def _runtime_status(settings: dict[str, Any] | None = None) -> dict[str, Any]:
     ffmpeg_path, ffmpeg_error = _probe_runtime_tool("ffmpeg")
     ffprobe_path, ffprobe_error = _probe_runtime_tool("ffprobe")
     volc_ready = bool(
-        (os.environ.get("VOLC_APP_ID") and os.environ.get("VOLC_ACCESS_TOKEN"))
+        os.environ.get("VOLC_API_KEY")
+        or settings.get("volc_api_key")
+        or (os.environ.get("VOLC_APP_ID") and os.environ.get("VOLC_ACCESS_TOKEN"))
         or (settings.get("volc_app_id") and settings.get("volc_access_token"))
     )
     llm_ready = bool(
@@ -4346,15 +4517,17 @@ def _mask_secrets(text: str, secrets: dict[str, str]) -> str:
 
 def _public_settings(settings: dict[str, Any]) -> dict[str, Any]:
     token = settings.get("volc_access_token", "")
+    api_key = settings.get("volc_api_key", "")
     llm_key = settings.get("llm_api_key", "")
     return {
         "volc_app_id": settings.get("volc_app_id", ""),
-        "volc_asr_mode": settings.get("volc_asr_mode", "bigmodel_flash"),
-        "volc_resource_id": settings.get("volc_resource_id", "volc.bigasr.auc_turbo"),
+        "volc_asr_mode": settings.get("volc_asr_mode", "bigmodel_standard"),
+        "volc_resource_id": settings.get("volc_resource_id", ""),
         "volc_boosting_table_id": settings.get("volc_boosting_table_id", ""),
         "volc_boosting_table_name": settings.get("volc_boosting_table_name", ""),
         "business_terms_text": "\n".join(settings.get("business_terms") or []),
         "has_volc_access_token": bool(token),
+        "has_volc_api_key": bool(api_key),
         "subtitle_delay": settings.get("subtitle_delay", -0.12),
         "detect_disfluency": bool(settings.get("detect_disfluency", False)),
         "llm_enabled": bool(settings.get("llm_enabled", False)),
@@ -4362,6 +4535,7 @@ def _public_settings(settings: dict[str, Any]) -> dict[str, Any]:
         "llm_model": settings.get("llm_model", ""),
         "llm_fast_model": settings.get("llm_fast_model") or "deepseek-v4-flash",
         "llm_reasoning_model": settings.get("llm_reasoning_model", "deepseek-v4-pro"),
+        "llm_protocol": settings.get("llm_protocol", "anchored-markdown-v2"),
         "has_llm_api_key": bool(llm_key),
     }
 

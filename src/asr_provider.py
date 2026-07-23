@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import base64
 import json
+import time
 import uuid
 import urllib.error
 import urllib.request
@@ -13,7 +14,11 @@ from volc_asr import convert_utterances, query_until_done, submit_audio
 
 
 BIGMODEL_FLASH_URL = "https://openspeech.bytedance.com/api/v3/auc/bigmodel/recognize/flash"
-DEFAULT_RESOURCE_ID = "volc.bigasr.auc_turbo"
+BIGMODEL_STANDARD_SUBMIT_URL = "https://openspeech.bytedance.com/api/v3/auc/bigmodel/submit"
+BIGMODEL_STANDARD_QUERY_URL = "https://openspeech.bytedance.com/api/v3/auc/bigmodel/query"
+FLASH_RESOURCE_ID = "volc.bigasr.auc_turbo"
+STANDARD_RESOURCE_ID = "volc.seedasr.auc"
+DEFAULT_RESOURCE_ID = STANDARD_RESOURCE_ID
 FLASH_AUDIO_LIMIT = 100 * 1024 * 1024
 
 
@@ -26,7 +31,8 @@ def transcribe_audio(
     *,
     appid: str,
     token: str,
-    mode: str = "bigmodel_flash",
+    api_key: str = "",
+    mode: str = "bigmodel_standard",
     resource_id: str = DEFAULT_RESOURCE_ID,
     boosting_table_id: str = "",
     boosting_table_name: str = "",
@@ -40,22 +46,24 @@ def transcribe_audio(
     the big-model resource. That is a capability failure, not a reason to lose
     the user's task, so the legacy provider remains an explicit fallback.
     """
-    requested = mode if mode in {"bigmodel_flash", "legacy_subtitle"} else "bigmodel_flash"
+    requested = mode if mode in {"bigmodel_standard", "bigmodel_flash", "legacy_subtitle"} else "bigmodel_standard"
     fallback_reason = ""
-    if requested == "bigmodel_flash":
+    if requested in {"bigmodel_standard", "bigmodel_flash"}:
         try:
-            response = recognize_bigmodel_flash(
+            recognizer = recognize_bigmodel_standard if requested == "bigmodel_standard" else recognize_bigmodel_flash
+            response = recognizer(
                 audio_path,
                 appid=appid,
                 token=token,
-                resource_id=resource_id or DEFAULT_RESOURCE_ID,
+                api_key=api_key,
+                resource_id=resolve_resource_id(requested, resource_id),
                 boosting_table_id=boosting_table_id,
                 boosting_table_name=boosting_table_name,
                 timeout=min(max(float(timeout), 30.0), 600.0),
             )
-            normalized = normalize_bigmodel_response(response)
+            normalized = normalize_bigmodel_response(response, provider=requested)
             return {
-                "provider": "bigmodel_flash",
+                "provider": requested,
                 "requested_provider": requested,
                 "fallback_reason": "",
                 "response": normalized,
@@ -64,6 +72,11 @@ def transcribe_audio(
             }
         except Exception as exc:
             fallback_reason = _safe_provider_error(exc)
+
+    if not appid or not token:
+        raise ASRProviderError(
+            f"豆包标准版识别失败，且没有配置可用于旧接口回退的 APP ID / Access Token：{fallback_reason}"
+        )
 
     task_id = submit_audio(
         audio_path=audio_path,
@@ -95,7 +108,8 @@ def recognize_bigmodel_flash(
     *,
     appid: str,
     token: str,
-    resource_id: str = DEFAULT_RESOURCE_ID,
+    api_key: str = "",
+    resource_id: str = FLASH_RESOURCE_ID,
     boosting_table_id: str = "",
     boosting_table_name: str = "",
     timeout: float = 180.0,
@@ -115,18 +129,17 @@ def recognize_bigmodel_flash(
     elif boosting_table_name.strip():
         request_options["boosting_table_name"] = boosting_table_name.strip()
     payload = {
-        "user": {"uid": appid},
+        "user": {"uid": appid or "ai-cutting"},
         "audio": {"data": base64.b64encode(audio_path.read_bytes()).decode("ascii")},
         "request": request_options,
     }
     headers = {
         "Content-Type": "application/json",
-        "X-Api-App-Key": appid,
-        "X-Api-Access-Key": token,
         "X-Api-Resource-Id": resource_id,
         "X-Api-Request-Id": request_id,
         "X-Api-Sequence": "-1",
     }
+    _apply_bigmodel_auth(headers, appid=appid, token=token, api_key=api_key)
     request = urllib.request.Request(
         BIGMODEL_FLASH_URL,
         data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
@@ -152,6 +165,133 @@ def recognize_bigmodel_flash(
     return parsed
 
 
+def recognize_bigmodel_standard(
+    audio_path: Path,
+    *,
+    appid: str,
+    token: str,
+    api_key: str = "",
+    resource_id: str = STANDARD_RESOURCE_ID,
+    boosting_table_id: str = "",
+    boosting_table_name: str = "",
+    timeout: float = 600.0,
+    poll_interval: float = 2.0,
+) -> dict[str, Any]:
+    """Submit a local file to Seed ASR 2.0 and poll with the same request ID."""
+    request_id = str(uuid.uuid4())
+    request_options: dict[str, Any] = {
+        "model_name": "bigmodel",
+        "enable_itn": True,
+        "enable_punc": False,
+        "enable_ddc": False,
+    }
+    if boosting_table_id.strip():
+        request_options["boosting_table_id"] = boosting_table_id.strip()
+    elif boosting_table_name.strip():
+        request_options["boosting_table_name"] = boosting_table_name.strip()
+    headers = {
+        "Content-Type": "application/json",
+        "X-Api-Resource-Id": resource_id or STANDARD_RESOURCE_ID,
+        "X-Api-Request-Id": request_id,
+        "X-Api-Sequence": "-1",
+    }
+    _apply_bigmodel_auth(headers, appid=appid, token=token, api_key=api_key)
+    payload = {
+        "user": {"uid": appid or "ai-cutting"},
+        "audio": {
+            "data": base64.b64encode(audio_path.read_bytes()).decode("ascii"),
+            "format": audio_path.suffix.lower().lstrip(".") or "wav",
+        },
+        "request": request_options,
+    }
+    _, submit_headers = _bigmodel_json_request(
+        BIGMODEL_STANDARD_SUBMIT_URL,
+        payload,
+        headers,
+        timeout=min(max(float(timeout), 30.0), 180.0),
+        source="标准版识别提交",
+    )
+    submit_status = submit_headers.get("x-api-status-code", "")
+    if submit_status and submit_status != "20000000":
+        raise ASRProviderError(
+            f"标准版识别提交失败 {submit_status}: {submit_headers.get('x-api-message', '')}"
+        )
+
+    deadline = time.monotonic() + max(float(timeout), 30.0)
+    query_headers = dict(headers)
+    log_id = submit_headers.get("x-tt-logid", "")
+    if log_id:
+        query_headers["X-Tt-Logid"] = log_id
+    while True:
+        response, response_headers = _bigmodel_json_request(
+            BIGMODEL_STANDARD_QUERY_URL,
+            {},
+            query_headers,
+            timeout=min(max(deadline - time.monotonic(), 5.0), 120.0),
+            source="标准版识别查询",
+        )
+        status = response_headers.get("x-api-status-code", "")
+        if status == "20000000" or (not status and response.get("result")):
+            return response
+        if status not in {"20000001", "20000002", ""}:
+            raise ASRProviderError(
+                f"标准版识别失败 {status}: {response_headers.get('x-api-message', '')}"
+            )
+        if time.monotonic() >= deadline:
+            raise TimeoutError(f"等待豆包标准版识别结果超时（任务 {request_id}）")
+        time.sleep(min(max(float(poll_interval), 0.2), 5.0))
+
+
+def resolve_resource_id(mode: str, resource_id: str = "") -> str:
+    """Prevent a saved resource ID from a different mode breaking requests."""
+    value = str(resource_id or "").strip()
+    if mode == "bigmodel_flash":
+        return FLASH_RESOURCE_ID if not value or value == STANDARD_RESOURCE_ID else value
+    if mode == "bigmodel_standard":
+        return STANDARD_RESOURCE_ID if not value or value == FLASH_RESOURCE_ID else value
+    return value
+
+
+def _apply_bigmodel_auth(headers: dict[str, str], *, appid: str, token: str, api_key: str) -> None:
+    if api_key.strip():
+        headers["X-Api-Key"] = api_key.strip()
+        return
+    if not appid.strip() or not token.strip():
+        raise ASRProviderError("豆包识别需要 API Key，或旧版 APP ID + Access Token")
+    headers["X-Api-App-Key"] = appid.strip()
+    headers["X-Api-Access-Key"] = token.strip()
+
+
+def _bigmodel_json_request(
+    url: str,
+    payload: dict[str, Any],
+    headers: dict[str, str],
+    *,
+    timeout: float,
+    source: str,
+) -> tuple[dict[str, Any], dict[str, str]]:
+    request = urllib.request.Request(
+        url,
+        data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+        method="POST",
+        headers=headers,
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            body = response.read().decode("utf-8")
+            response_headers = {str(key).casefold(): str(value) for key, value in response.headers.items()}
+    except urllib.error.HTTPError as exc:
+        detail = exc.read().decode("utf-8", errors="replace")[:500]
+        raise ASRProviderError(f"{source} HTTP {exc.code}: {detail}") from exc
+    try:
+        parsed = json.loads(body or "{}")
+    except json.JSONDecodeError as exc:
+        raise ASRProviderError(f"{source}返回了无效 JSON") from exc
+    if not isinstance(parsed, dict):
+        raise ASRProviderError(f"{source}返回必须是 JSON 对象")
+    return parsed, response_headers
+
+
 def recheck_audio_span(
     source_audio: Path,
     output_audio: Path,
@@ -161,6 +301,8 @@ def recheck_audio_span(
     expected_text: str,
     appid: str,
     token: str,
+    api_key: str = "",
+    mode: str = "bigmodel_standard",
     resource_id: str = DEFAULT_RESOURCE_ID,
     boosting_table_id: str = "",
     boosting_table_name: str = "",
@@ -177,16 +319,19 @@ def recheck_audio_span(
         ]
     )
     try:
-        raw = recognize_bigmodel_flash(
+        requested = mode if mode in {"bigmodel_standard", "bigmodel_flash"} else "bigmodel_standard"
+        recognizer = recognize_bigmodel_standard if requested == "bigmodel_standard" else recognize_bigmodel_flash
+        raw = recognizer(
             output_audio,
             appid=appid,
             token=token,
-            resource_id=resource_id,
+            api_key=api_key,
+            resource_id=resolve_resource_id(requested, resource_id),
             boosting_table_id=boosting_table_id,
             boosting_table_name=boosting_table_name,
             timeout=timeout,
         )
-        normalized = normalize_bigmodel_response(raw)
+        normalized = normalize_bigmodel_response(raw, provider=requested)
         recognized = str(normalized.get("text") or "") or "".join(
             str(item.get("text") or "") for item in normalized.get("utterances") or []
         )
@@ -196,7 +341,7 @@ def recheck_audio_span(
             "status": "ok",
             "recognized_text": recognized,
             "supports_replacement": bool(expected_key and expected_key in recognized_key),
-            "provider": "bigmodel_flash_local_recheck",
+            "provider": f"{requested}_local_recheck",
             "start": round(start, 3),
             "end": round(start + duration, 3),
         }
@@ -205,11 +350,11 @@ def recheck_audio_span(
             "status": "failed",
             "reason": _safe_provider_error(exc),
             "supports_replacement": False,
-            "provider": "bigmodel_flash_local_recheck",
+            "provider": f"{requested}_local_recheck",
         }
 
 
-def normalize_bigmodel_response(response: dict[str, Any]) -> dict[str, Any]:
+def normalize_bigmodel_response(response: dict[str, Any], *, provider: str = "bigmodel_flash") -> dict[str, Any]:
     result = response.get("result") if isinstance(response.get("result"), dict) else response
     utterances = result.get("utterances") if isinstance(result, dict) else None
     if not isinstance(utterances, list):
@@ -234,7 +379,7 @@ def normalize_bigmodel_response(response: dict[str, Any]) -> dict[str, Any]:
     return {
         "text": str(result.get("text") or "") if isinstance(result, dict) else "",
         "utterances": normalized,
-        "provider": "bigmodel_flash",
+        "provider": provider,
         "audio_info": response.get("audio_info") or {},
     }
 

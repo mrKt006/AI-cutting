@@ -20,7 +20,7 @@ AI-cutting 是一个本地 Web 口播视频剪辑工具。它支持上传一个�
 
 - Python 3.10+
 - FFmpeg / FFprobe，并确保 FFmpeg 支持 libass
-- 火山引擎录音文件识别服务的 APP ID 和 Access Token
+- 豆包录音文件识别标准版 2.0 的凭证：旧版控制台使用 APP ID 和 Access Token，新版控制台使用 API Key
 
 安装 Python 依赖：
 
@@ -60,7 +60,7 @@ http://127.0.0.1:8000/
 
 ## 使用流程
 
-1. 进入设置页，填写火山引擎 APP ID 和 Access Token。
+1. 进入设置页并选择“豆包录音文件识别 2.0（标准版）”。旧版控制台填写 APP ID 和 Access Token；新版控制台填写 API Key。
 2. 回到首页，上传视频，分别填写内容标题和封面标题。
 3. 有逐字稿时，为每条视频上传对应的 UTF-8 `.md` 或 `.txt` 文件。
 4. 选择字幕样式预设，或进入样式预设页新建、编辑预设。
@@ -91,7 +91,12 @@ python src/main.py --video input/video.mp4 --title input/title.txt --output-base
 python src/main.py --video input/video.mp4 --title input/title.txt --subtitle-source volcengine --export-subtitles --export-asr-json --export-report
 ```
 
-可用环境变量提供火山配置：
+标准版 2.0 推荐使用新版 API Key：
+```bash
+export VOLC_API_KEY="你的豆包语音 API Key"
+```
+
+旧接口兼容时也可以提供：
 
 ```bash
 export VOLC_APP_ID="你的 APP ID"

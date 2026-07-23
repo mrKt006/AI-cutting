@@ -64,6 +64,7 @@ def main() -> int:
         ("Semantic gold evaluation", [py, "scripts/evaluate_semantic_gold.py"]),
         ("Training export", [py, "scripts/check_training_export.py"]),
         ("Subtitle intelligence", [py, "scripts/check_subtitle_intelligence.py"]),
+        ("Anchored Markdown edit compiler", [py, "scripts/check_markdown_edit.py"]),
         ("Semantic edit compiler", [py, "scripts/check_semantic_edit.py"]),
         ("Web error boundaries", [py, "scripts/check_web_error_boundaries.py"]),
         ("Edit page JS", [py, "scripts/check_edit_page_js.py"]),

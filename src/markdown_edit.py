@@ -1,0 +1,621 @@
+from __future__ import annotations
+
+import http.client
+import json
+import re
+import time
+import urllib.error
+import urllib.request
+from typing import Any
+
+
+MARKDOWN_PROTOCOL_VERSION = "anchored-markdown-v2"
+MARKDOWN_SEMANTIC_PROMPT_VERSION = "2026-07-23-anchored-markdown-semantic-v4"
+MARKDOWN_CAPTION_PROMPT_VERSION = "2026-07-23-anchored-markdown-caption-v1"
+
+SEMANTIC_MARKDOWN_PROMPT = """你是中文口播视频的语义剪辑导演。你的唯一内容目标是：从完整口播中保留说话者最后一次成功、完整、自然的表达，让成片没有口吃、假起始和被后文取代的失败版本。
+
+输入中的 @M 行锚点只是防止长文抄写错位的技术定位符，绝不是句子、气口、段落或语义边界。你必须忽略换行，连续阅读整份口播，并重点比较当前行与前后至少三行。
+
+你只做纠错和删除，不做字幕断句，不返回 JSON，不写解释。逐行返回：
+@M0001 带标记的原文
+
+标记语法：
+[-原文-] = 从音视频删除这段原话
+[原文=>正确文字] = 只纠正字幕显示
+其余文字原样保留。每个锚点必须出现且只出现一次，顺序不变。
+相邻两行在阅读时直接拼接；禁止为了修复技术换行而使用“上一行删字、下一行补回同一个字”的搬运操作。
+
+先判断“表达任务”，再判断字面：
+1. 若前一段只是残缺起音、未完成句法、说错方向，随后立即从同一意图重新开始，删除失败版本，保留后面的成功版本。
+2. 若 A 与 B 具有相同主干、相同对象和相同语篇作用，而 B 补全或修正了 A，A 已不再贡献独立信息，则删除完整 A，保留完整 B。不能只删除两版之间不同的一个字。
+3. 若一次失败表达跨越技术锚点，在各行分别标记应删的原文；不得因为换行放弃判断。
+4. 相似、相邻或出现相同词本身不是删除证据。前句收尾与后句开头、强调、排比、递进、因果、转折、问答，以及同词承担不同句法角色时必须保留。
+5. 以“删后是否只剩一版完整命题”为最终检验。删后若改变事实、对象、数量、否定、条件、因果或语气，则拒绝删除；删后只是去掉一次失败尝试，则应删除。
+6. “不确定就保留”只适用于确有信息差或语篇作用无法判断的情形，不能用来回避证据充分的口吃、假起始和紧邻重说。
+7. 纠错只修正有充分上下文依据的 ASR 错词；禁止润色、改写事实或补写 ASR 漏词。
+8. [0.4s] 是真实停顿证据，不是原文，输出时不得复制。停顿帮助判断重启，但没有停顿也可能重说，有停顿也不必然删除。
+9. 输出前做两遍检查：第一遍确认所有明显失败版本都已清理；第二遍去掉标记并把纠错取左侧，确认每行与输入原文逐字一致。
+10.两句话，意思一样，但有一句更详细补充了更多别的信息，这需要考虑是否是因为前一句说错了，这是后补的一句更完整的话，如果是则需要删除前一句不完整的话。
+"""
+
+CAPTION_MARKDOWN_PROMPT = """你是中文口播视频的字幕断句导演。输入已经完成纠错和删词。
+你只在原文中插入 / 作为最终字幕边界，不改字、不删字、不返回 JSON、不返回解释。
+
+逐行返回，格式必须保持为：
+@C0001 原文/原文/
+
+规则：
+1. @C 行只是定位容器，不天然代表字幕边界；只有你插入的 / 才是边界。
+2. 去掉全部 / 和 [0.4s] 后，每行必须与输入原文逐字、逐序一致。每行必须且只能出现一次。
+3. 每条字幕最多 11 个可见字符；英文词、数字单位和连续字母算一个不可拆整体。
+4. 先按完整语义成分断：完整小句、话题、时间地点状语、并列项、完整名词短语或完整动宾结构。
+5. 禁止拆词、专名、数字单位、修饰语与中心词、介词结构、否定结构、动词与必要宾语。
+6. 连续字幕可以承接，但上一条必须让观众知道正在表达什么，不能出现“你的工厂你的 / 服务……”或“这是一 / 段……”。
+7. 停顿只是参考。即使有停顿也不能制造坏断句；即使没有明显停顿，超过 11 字也必须在最自然的位置拆开。
+8. 输出前逐条数一遍字符，并连续朗读相邻两条；发现歧义、回读或残句就重新选择边界。
+"""
+
+_LINE_RE = re.compile(r"^@(M|C)(\d{4})\s+(.*)$")
+_PAUSE_RE = re.compile(r"\[(\d+(?:\.\d+)?)s\]")
+
+
+class EmptyMarkedTranscriptError(ValueError):
+    def __init__(self, message: str, trace: dict[str, Any]) -> None:
+        super().__init__(message)
+        self.trace = trace
+
+
+def _visible_count(text: str) -> int:
+    return len(re.sub(r"\s+", "", str(text or "")))
+
+
+def _utterance_group(token: dict[str, Any]) -> str:
+    token_id = str(token.get("id") or "")
+    match = re.match(r"^(.+?)-w\d+", token_id)
+    return match.group(1) if match else token_id
+
+
+def _pause_after_ms(tokens: list[dict[str, Any]], index: int) -> int:
+    if index < 0 or index + 1 >= len(tokens):
+        return 0
+    end = float(tokens[index].get("end", tokens[index].get("start", 0)) or 0)
+    start = float(tokens[index + 1].get("start", end) or end)
+    return max(0, round((start - end) * 1000))
+
+
+def build_markdown_lines(
+    tokens: list[dict[str, Any]],
+    *,
+    prefix: str,
+    max_characters: int,
+    pause_marker_ms: int = 80,
+    split_on_utterance: bool = True,
+    split_on_long_pause: bool = True,
+    pause_split_ms: int = 450,
+    min_characters_before_pause_break: int = 8,
+) -> list[dict[str, Any]]:
+    if prefix not in {"M", "C"}:
+        raise ValueError("Markdown 行锚点前缀必须是 M 或 C")
+    if not tokens:
+        return []
+    rows: list[dict[str, Any]] = []
+    start = 0
+    visible = 0
+    for index, token in enumerate(tokens):
+        visible += _visible_count(str(token.get("text") or ""))
+        pause_ms = _pause_after_ms(tokens, index)
+        utterance_break = split_on_utterance and (
+            index + 1 >= len(tokens)
+            or _utterance_group(tokens[index + 1]) != _utterance_group(token)
+        )
+        capacity_break = visible >= max_characters
+        acoustic_break = (
+            split_on_long_pause
+            and pause_ms >= pause_split_ms
+            and visible >= min_characters_before_pause_break
+        )
+        if index + 1 < len(tokens) and not (utterance_break or capacity_break or acoustic_break):
+            continue
+        end = index
+        line_id = f"{prefix}{len(rows) + 1:04d}"
+        inline_parts: list[str] = []
+        for local_index in range(start, end + 1):
+            inline_parts.append(str(tokens[local_index].get("text") or ""))
+            local_pause = _pause_after_ms(tokens, local_index)
+            if local_index < end and local_pause >= pause_marker_ms:
+                inline_parts.append(f"[{local_pause / 1000:.1f}s]")
+        rows.append(
+            {
+                "line_id": line_id,
+                "start_i": start,
+                "end_i": end,
+                "text": "".join(str(item.get("text") or "") for item in tokens[start : end + 1]),
+                "inline_text": "".join(inline_parts),
+                "pause_after_ms": pause_ms,
+                "token_ids": [str(item.get("id") or "") for item in tokens[start : end + 1]],
+            }
+        )
+        start = index + 1
+        visible = 0
+    return rows
+
+
+def markdown_source(lines: list[dict[str, Any]]) -> str:
+    return "\n".join(f"@{row['line_id']} {row['inline_text']}" for row in lines)
+
+
+def _strip_fence(raw: str) -> str:
+    value = str(raw or "").strip()
+    if not value.startswith("```"):
+        return value
+    lines = value.splitlines()
+    if lines and lines[0].lstrip().startswith("```"):
+        lines = lines[1:]
+    if lines and lines[-1].strip() == "```":
+        lines = lines[:-1]
+    return "\n".join(lines).strip()
+
+
+def _char_boundaries(tokens: list[dict[str, Any]], start_i: int, end_i: int) -> dict[int, int]:
+    cursor = 0
+    result = {0: start_i - 1}
+    for index in range(start_i, end_i + 1):
+        cursor += len(str(tokens[index].get("text") or ""))
+        result[cursor] = index
+    return result
+
+
+def _infer_delete_type(
+    deleted_text: str, source_text: str, start_char: int, end_char: int
+) -> str:
+    left = source_text[:start_char]
+    right = source_text[end_char:]
+    if right.startswith(deleted_text) or left.endswith(deleted_text):
+        return "exact_repeat"
+    if deleted_text in {"嗯", "啊", "呃", "额", "那个", "这个", "就是"}:
+        return "filler"
+    if len(deleted_text) <= 2 and (
+        right.startswith(deleted_text[-1:]) or left.endswith(deleted_text[:1])
+    ):
+        return "stutter"
+    return "false_start"
+
+
+def _parse_semantic_line(
+    body: str, row: dict[str, Any], tokens: list[dict[str, Any]]
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    body = _PAUSE_RE.sub("", body).strip()
+    source = str(row["text"])
+    boundaries = _char_boundaries(tokens, int(row["start_i"]), int(row["end_i"]))
+    source_cursor = 0
+    body_cursor = 0
+    deletions: list[dict[str, Any]] = []
+    corrections: list[dict[str, Any]] = []
+
+    def consume(fragment: str, label: str) -> tuple[int, int]:
+        nonlocal source_cursor
+        if not fragment:
+            raise ValueError(f"{label}不能为空")
+        expected = source[source_cursor : source_cursor + len(fragment)]
+        if expected != fragment:
+            raise ValueError(
+                f"{label}原文不一致：期望“{expected[:16]}”，实际“{fragment[:16]}”"
+            )
+        start_char = source_cursor
+        source_cursor += len(fragment)
+        return start_char, source_cursor
+
+    while body_cursor < len(body):
+        if body.startswith("[-", body_cursor):
+            close = body.find("-]", body_cursor + 2)
+            if close < 0:
+                raise ValueError("删除标记缺少 -]")
+            deleted_text = body[body_cursor + 2 : close]
+            start_char, end_char = consume(deleted_text, "删除")
+            if start_char not in boundaries or end_char not in boundaries:
+                raise ValueError("删除标记落在 ASR token 内部")
+            start_i = boundaries[start_char] + 1
+            end_i = boundaries[end_char]
+            span = tokens[start_i : end_i + 1]
+            deletions.append(
+                {
+                    "operation": "deletion",
+                    "source": "anchored_markdown",
+                    "type": _infer_delete_type(deleted_text, source, start_char, end_char),
+                    "confidence": 0.99,
+                    "reason": "Markdown 语义导演标记为失败口播",
+                    "start_i": start_i,
+                    "end_i": end_i,
+                    "source_indices": [start_i, end_i],
+                    "source_text": deleted_text,
+                    "token_ids": [str(item.get("id") or "") for item in span],
+                    "line_id": str(row["line_id"]),
+                }
+            )
+            body_cursor = close + 2
+            continue
+        if body.startswith("[", body_cursor):
+            close = body.find("]", body_cursor + 1)
+            if close < 0:
+                raise ValueError("纠错标记缺少 ]")
+            marker = body[body_cursor + 1 : close]
+            if "=>" not in marker:
+                raise ValueError("方括号只能使用 [原文=>正确文字]")
+            original, replacement = marker.split("=>", 1)
+            if not replacement:
+                raise ValueError("纠错文字不能为空")
+            start_char, end_char = consume(original, "纠错")
+            if start_char not in boundaries or end_char not in boundaries:
+                raise ValueError("纠错标记落在 ASR token 内部")
+            start_i = boundaries[start_char] + 1
+            end_i = boundaries[end_char]
+            span = tokens[start_i : end_i + 1]
+            token_count = end_i - start_i + 1
+            if token_count == 1:
+                replacement_parts = [replacement]
+            elif len(replacement) == token_count:
+                replacement_parts = list(replacement)
+            else:
+                replacement_parts = [replacement, *([""] * (token_count - 1))]
+            corrections.append(
+                {
+                    "operation": "correction",
+                    "source": "anchored_markdown",
+                    "confidence": 0.99,
+                    "reason": "Markdown 语义导演标记为 ASR 纠错",
+                    "start_i": start_i,
+                    "end_i": end_i,
+                    "source_indices": [start_i, end_i],
+                    "source_text": original,
+                    "replacement": replacement,
+                    "replacement_token_texts": replacement_parts,
+                    "token_ids": [str(item.get("id") or "") for item in span],
+                    "line_id": str(row["line_id"]),
+                }
+            )
+            body_cursor = close + 1
+            continue
+        if body[body_cursor] in {"/", "|"}:
+            body_cursor += 1
+            continue
+        marker_positions = [
+            value
+            for value in (
+                body.find("[-", body_cursor),
+                body.find("[", body_cursor),
+                body.find("/", body_cursor),
+                body.find("|", body_cursor),
+            )
+            if value >= 0
+        ]
+        next_marker = min(marker_positions) if marker_positions else len(body)
+        literal = body[body_cursor:next_marker]
+        consume(literal, "保留文字")
+        body_cursor = next_marker
+    if source_cursor != len(source):
+        raise ValueError(f"没有覆盖完整行原文，缺少“{source[source_cursor:source_cursor + 16]}”")
+    return deletions, corrections
+
+
+def parse_semantic_markdown(
+    raw: str, lines: list[dict[str, Any]], tokens: list[dict[str, Any]]
+) -> dict[str, Any]:
+    known = {str(row["line_id"]): row for row in lines}
+    seen: set[str] = set()
+    deletions: list[dict[str, Any]] = []
+    corrections: list[dict[str, Any]] = []
+    failures: list[dict[str, Any]] = []
+    for raw_line in _strip_fence(raw).splitlines():
+        if not raw_line.strip():
+            continue
+        match = _LINE_RE.match(raw_line.strip())
+        if not match or match.group(1) != "M":
+            failures.append({"line_id": "", "reason": "无法识别输出行", "raw": raw_line[:200]})
+            continue
+        line_id = f"M{match.group(2)}"
+        if line_id not in known:
+            failures.append({"line_id": line_id, "reason": "行锚点不存在"})
+            continue
+        if line_id in seen:
+            failures.append({"line_id": line_id, "reason": "行锚点重复"})
+            continue
+        seen.add(line_id)
+        try:
+            line_deletions, line_corrections = _parse_semantic_line(
+                match.group(3), known[line_id], tokens
+            )
+            deletions.extend(line_deletions)
+            corrections.extend(line_corrections)
+        except ValueError as exc:
+            failures.append({"line_id": line_id, "reason": str(exc)[:500]})
+    for line_id in known.keys() - seen:
+        failures.append({"line_id": line_id, "reason": "模型漏掉该行，已保留原话"})
+    normalized_operations: list[dict[str, Any]] = []
+    ignored_deletions: set[int] = set()
+    ignored_corrections: set[int] = set()
+    for deletion_index, deletion in enumerate(deletions):
+        for correction_index, correction in enumerate(corrections):
+            deletion_text = str(deletion.get("source_text") or "")
+            source_text = str(correction.get("source_text") or "")
+            replacement = str(correction.get("replacement") or "")
+            moves_from_left = (
+                int(deletion["end_i"]) + 1 == int(correction["start_i"])
+                and replacement == deletion_text + source_text
+            )
+            moves_from_right = (
+                int(correction["end_i"]) + 1 == int(deletion["start_i"])
+                and replacement == source_text + deletion_text
+            )
+            if not (moves_from_left or moves_from_right):
+                continue
+            ignored_deletions.add(deletion_index)
+            ignored_corrections.add(correction_index)
+            normalized_operations.append(
+                {
+                    "type": "anchor_text_relocation",
+                    "source_text": deletion_text + source_text
+                    if moves_from_left
+                    else source_text + deletion_text,
+                    "reason": "删除与纠错仅在技术锚点两侧搬运相同文字，已无损保留原文",
+                    "line_ids": [deletion["line_id"], correction["line_id"]],
+                }
+            )
+    deletions = [
+        row for index, row in enumerate(deletions) if index not in ignored_deletions
+    ]
+    corrections = [
+        row for index, row in enumerate(corrections) if index not in ignored_corrections
+    ]
+    occupied: set[int] = set()
+    valid_deletions: list[dict[str, Any]] = []
+    valid_corrections: list[dict[str, Any]] = []
+    for operation in sorted(
+        [*deletions, *corrections], key=lambda row: (int(row["start_i"]), int(row["end_i"]))
+    ):
+        indices = set(range(int(operation["start_i"]), int(operation["end_i"]) + 1))
+        if indices & occupied:
+            failures.append(
+                {"line_id": operation["line_id"], "reason": "同一 token 被多个操作覆盖，已保留冲突操作"}
+            )
+            continue
+        occupied.update(indices)
+        if operation["operation"] == "deletion":
+            valid_deletions.append(operation)
+        else:
+            valid_corrections.append(operation)
+    for index, row in enumerate(valid_deletions, start=1):
+        row["candidate_id"] = f"md-d{index:04d}"
+        row["verification"] = {
+            "status": "verified",
+            "method": MARKDOWN_PROTOCOL_VERSION,
+            "candidate_confidence": 0.99,
+            "review_confidence": 0.99,
+        }
+    for index, row in enumerate(valid_corrections, start=1):
+        row["candidate_id"] = f"md-c{index:04d}"
+        row["verification"] = {
+            "status": "verified",
+            "method": MARKDOWN_PROTOCOL_VERSION,
+            "candidate_confidence": 0.99,
+            "review_confidence": 0.99,
+        }
+    return {
+        "deletions": valid_deletions,
+        "corrections": valid_corrections,
+        "line_failures": failures,
+        "line_count": len(lines),
+        "valid_line_count": len(lines) - len({row["line_id"] for row in failures if row["line_id"]}),
+        "normalized_operations": normalized_operations,
+        "raw_response": raw,
+    }
+
+
+def _parse_caption_line(
+    body: str, row: dict[str, Any], tokens: list[dict[str, Any]]
+) -> list[int]:
+    body = _PAUSE_RE.sub("", body).strip()
+    source = str(row["text"])
+    boundaries = _char_boundaries(tokens, int(row["start_i"]), int(row["end_i"]))
+    source_cursor = 0
+    breaks: list[int] = []
+    literal: list[str] = []
+
+    def flush() -> None:
+        nonlocal source_cursor
+        fragment = "".join(literal)
+        literal.clear()
+        if not fragment:
+            return
+        expected = source[source_cursor : source_cursor + len(fragment)]
+        if fragment != expected:
+            raise ValueError(
+                f"字幕原文不一致：期望“{expected[:16]}”，实际“{fragment[:16]}”"
+            )
+        source_cursor += len(fragment)
+
+    for character in body:
+        if character == "/":
+            flush()
+            if source_cursor <= 0 or source_cursor >= len(source):
+                continue
+            if source_cursor not in boundaries:
+                raise ValueError("字幕边界落在 ASR token 内部")
+            breaks.append(boundaries[source_cursor])
+        else:
+            literal.append(character)
+    flush()
+    if source_cursor != len(source):
+        raise ValueError(f"没有覆盖完整行原文，缺少“{source[source_cursor:source_cursor + 16]}”")
+    return breaks
+
+
+def parse_caption_markdown(
+    raw: str, lines: list[dict[str, Any]], tokens: list[dict[str, Any]]
+) -> dict[str, Any]:
+    known = {str(row["line_id"]): row for row in lines}
+    seen: set[str] = set()
+    breaks: list[int] = []
+    failures: list[dict[str, Any]] = []
+    for raw_line in _strip_fence(raw).splitlines():
+        if not raw_line.strip():
+            continue
+        match = _LINE_RE.match(raw_line.strip())
+        if not match or match.group(1) != "C":
+            failures.append({"line_id": "", "reason": "无法识别输出行", "raw": raw_line[:200]})
+            continue
+        line_id = f"C{match.group(2)}"
+        if line_id not in known:
+            failures.append({"line_id": line_id, "reason": "行锚点不存在"})
+            continue
+        if line_id in seen:
+            failures.append({"line_id": line_id, "reason": "行锚点重复"})
+            continue
+        seen.add(line_id)
+        try:
+            breaks.extend(_parse_caption_line(match.group(3), known[line_id], tokens))
+        except ValueError as exc:
+            failures.append({"line_id": line_id, "reason": str(exc)[:500]})
+    for line_id in known.keys() - seen:
+        failures.append({"line_id": line_id, "reason": "模型漏掉该行"})
+    return {
+        "caption_ends": sorted(set(breaks)),
+        "line_failures": failures,
+        "line_count": len(lines),
+        "valid_line_count": len(lines) - len({row["line_id"] for row in failures if row["line_id"]}),
+        "raw_response": raw,
+    }
+
+
+def call_markdown_model(
+    base_url: str,
+    *,
+    api_key: str,
+    model: str,
+    system_prompt: str,
+    source_text: str,
+    timeout: float,
+    reasoning_effort: str,
+    stage: str,
+    empty_retries: int = 1,
+) -> tuple[str, dict[str, Any]]:
+    if not base_url or not api_key or not model:
+        raise ValueError("DeepSeek Markdown 编辑配置不完整")
+    endpoint = base_url.rstrip("/")
+    if not endpoint.endswith("/chat/completions"):
+        endpoint += "/chat/completions"
+    started = time.perf_counter()
+    attempt_rows: list[dict[str, Any]] = []
+    total_usage = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
+    last_finish_reason = ""
+    last_reasoning_length = 0
+    for attempt in range(1, max(0, int(empty_retries)) + 2):
+        effective_effort = reasoning_effort if attempt == 1 else "disabled"
+        payload: dict[str, Any] = {
+            "model": model,
+            "max_tokens": 16384 if "v4" in model.casefold() else 8192,
+            "messages": [
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": source_text},
+            ],
+        }
+        if "v4" in model.casefold():
+            if effective_effort != "disabled":
+                payload["thinking"] = {"type": "enabled"}
+                payload["reasoning_effort"] = effective_effort
+            else:
+                payload["thinking"] = {"type": "disabled"}
+                payload["temperature"] = 0
+        else:
+            payload["temperature"] = 0
+        request = urllib.request.Request(
+            endpoint,
+            data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+            method="POST",
+            headers={
+                "Content-Type": "application/json",
+                "Authorization": f"Bearer {api_key}",
+            },
+        )
+        try:
+            with urllib.request.urlopen(
+                request, timeout=max(float(timeout), 180.0)
+            ) as response:
+                body = json.loads(response.read().decode("utf-8"))
+        except (
+            urllib.error.URLError,
+            TimeoutError,
+            ConnectionError,
+            http.client.RemoteDisconnected,
+        ):
+            raise
+        choices = body.get("choices") if isinstance(body.get("choices"), list) else []
+        choice = choices[0] if choices and isinstance(choices[0], dict) else {}
+        message = choice.get("message") if isinstance(choice.get("message"), dict) else {}
+        content = message.get("content")
+        if isinstance(content, str):
+            raw = content
+        elif isinstance(content, list):
+            raw = "".join(
+                str(item.get("text") or "")
+                for item in content
+                if isinstance(item, dict)
+            )
+        else:
+            raw = ""
+        reasoning_content = message.get("reasoning_content")
+        reasoning_length = (
+            len(reasoning_content) if isinstance(reasoning_content, str) else 0
+        )
+        finish_reason = str(choice.get("finish_reason") or "unknown")
+        usage = body.get("usage") if isinstance(body.get("usage"), dict) else {}
+        normalized_usage = {
+            "prompt_tokens": int(usage.get("prompt_tokens") or 0),
+            "completion_tokens": int(usage.get("completion_tokens") or 0),
+            "total_tokens": int(usage.get("total_tokens") or 0),
+        }
+        for key, value in normalized_usage.items():
+            total_usage[key] += value
+        attempt_rows.append(
+            {
+                "attempt": attempt,
+                "thinking": effective_effort != "disabled",
+                "reasoning_effort": effective_effort,
+                "finish_reason": finish_reason,
+                "content_length": len(raw),
+                "reasoning_content_length": reasoning_length,
+                "usage": normalized_usage,
+            }
+        )
+        last_finish_reason = finish_reason
+        last_reasoning_length = reasoning_length
+        if raw.strip():
+            return raw, {
+                "stage": stage,
+                "model": model,
+                "latency_ms": round((time.perf_counter() - started) * 1000),
+                "usage": total_usage,
+                "raw_response": raw,
+                "finish_reason": finish_reason,
+                "attempt_count": attempt,
+                "request_attempts": attempt_rows,
+                "empty_response_retries": attempt - 1,
+            }
+    trace = {
+        "stage": stage,
+        "model": model,
+        "latency_ms": round((time.perf_counter() - started) * 1000),
+        "usage": total_usage,
+        "raw_response": "",
+        "finish_reason": last_finish_reason,
+        "attempt_count": len(attempt_rows),
+        "request_attempts": attempt_rows,
+        "empty_response_retries": max(0, len(attempt_rows) - 1),
+    }
+    raise EmptyMarkedTranscriptError(
+        f"DeepSeek {stage}阶段未返回最终带标记文案："
+        f"finish_reason={last_finish_reason}，"
+        f"思考内容长度={last_reasoning_length}，"
+        f"已自动重试 {max(0, len(attempt_rows) - 1)} 次",
+        trace,
+    )

@@ -255,10 +255,17 @@ def main() -> int:
     large_capacity = build_layout_capacity(large_style, 1080, 1920)
     wide_capacity = build_layout_capacity(base_style, 1920, 1920)
     assert large_capacity["absolute_max_units"] < base_capacity["absolute_max_units"]
-    assert wide_capacity["absolute_max_units"] > base_capacity["absolute_max_units"]
+    assert base_capacity["hard_max_characters"] == 11
+    assert large_capacity["hard_max_characters"] == 11
+    assert wide_capacity["hard_max_characters"] == 11
+    assert base_capacity["absolute_max_units"] <= 11
+    assert large_capacity["absolute_max_units"] <= 11
+    assert wide_capacity["absolute_max_units"] <= 11
+    assert wide_capacity["physical_absolute_max_units"] > base_capacity["physical_absolute_max_units"]
     landscape_capacity = build_layout_capacity(base_style, 1920, 1080)
-    assert landscape_capacity["recommended_max_units"] == 14
-    assert landscape_capacity["absolute_max_units"] == 16
+    assert landscape_capacity["recommended_max_units"] == 11
+    assert landscape_capacity["absolute_max_units"] == 11
+    assert landscape_capacity["hard_max_characters"] == 11
     assert landscape_capacity["physical_absolute_max_units"] > landscape_capacity["absolute_max_units"]
     assert landscape_capacity["hard_width_px"] < landscape_capacity["physical_hard_width_px"]
     simhei_context = build_layout_context({**base_style, "font_family": "SimHei"}, 1080, 1920)
@@ -606,10 +613,47 @@ def main() -> int:
         width=1920,
         height=1080,
     )
-    assert [row["text"] for row in readable_result["captions"]] == [
-        "帮了好几十个中小企业的老板",
-        "重塑了他们的获客体系",
+    assert "".join(row["text"] for row in readable_result["captions"]) == "帮了好几十个中小企业的老板重塑了他们的获客体系"
+    assert all(len(row["text"].replace(" ", "")) <= 11 for row in readable_result["captions"])
+    assert readable_result["validation"]["hard_max_characters"] == 11
+    real_break_pieces = [
+        *list("你只需要把你自己的产品信息你的工厂你的服务告诉"),
+        "AI", "AI",
+        *list("能直接用你的声音你的形象自动生成一批你的专属获客视频"),
     ]
+    real_break_tokens = [
+        {
+            "id": f"real-break-{index}",
+            "text": piece,
+            "start": index * 0.1,
+            "end": (index + 1) * 0.1,
+        }
+        for index, piece in enumerate(real_break_pieces)
+    ]
+    real_break_result = _materialize_holistic_index_result(
+        {
+            "corrections": [],
+            "deletions": [],
+            "caption_ends": [len(real_break_tokens) - 1],
+            # Includes two deliberately bad AI suggestions: after “把你” and
+            # before “的声音”. The compiler must reject those boundaries.
+            "allowed_breaks": [5, 24, 29, 36],
+        },
+        real_break_tokens,
+        base_capacity,
+        style=base_style,
+        width=1080,
+        height=1920,
+    )
+    real_break_captions = [row["text"] for row in real_break_result["captions"]]
+    # Historical artifacts can still use the compatibility wrapper, but new
+    # production results no longer rely on locally invented semantic breaks.
+    # Here only deterministic coverage and lexical safety remain contractual.
+    assert real_break_captions[:2] == ["你只需要", "把你自己的产品信息"]
+    assert "".join(real_break_captions) == "".join(real_break_pieces)
+    assert not any(text.endswith("服") or text.startswith("务") for text in real_break_captions)
+    assert not any(text.endswith(("的", "地", "得", "把", "将", "在")) for text in real_break_captions[:-1])
+    assert all(len(text.replace(" ", "")) <= 11 for text in real_break_captions)
     semantic_priority_result = _materialize_holistic_markup_result(
         "/你的工厂/你的服务|告诉AI/",
         optimizer_tokens,
@@ -633,8 +677,8 @@ def main() -> int:
     possessive_captions = [caption["text"] for caption in possessive_result["captions"]]
     assert not any(text.startswith("告诉") for text in possessive_captions)
     assert "你的工厂" in possessive_captions
-    assert any(text.startswith("你的服务告诉AI") for text in possessive_captions)
-    assert possessive_result["validation"]["semantic_boundary_optimizer"]["used_local_boundaries"] == []
+    assert "".join(possessive_captions) == possessive_source
+    assert all(len(text.replace(" ", "")) <= 11 for text in possessive_captions)
 
     # A missed AI `|` must not invalidate a complete transcript. The pixel
     # optimizer may add a guarded local boundary only when the AI span cannot
@@ -718,7 +762,10 @@ def main() -> int:
         "version": ANCHORED_PLAN_VERSION,
         "corrections": [],
         "deletions": [],
-        "caption_ends": [anchored_end(markup_tokens, 1), anchored_end(markup_tokens, len(markup_tokens) - 1)],
+        "caption_ends": [
+            anchored_end(markup_tokens, 9),
+            anchored_end(markup_tokens, len(markup_tokens) - 1),
+        ],
     })
     with patch("urllib.request.urlopen", return_value=FakeResponse(anchored_markup_payload)):
         markup_analysis = analyze_transcript(
@@ -731,7 +778,7 @@ def main() -> int:
             width=1080,
             height=1920,
         )
-    assert markup_analysis["status"] == "ok"
+    assert markup_analysis["status"] == "ok", markup_analysis
     assert markup_analysis["pipeline_version"] == "holistic-anchored-edit-plan-v1"
     assert markup_analysis["validation"]["caption_text_source"] == "local_token_reconstruction"
     invalid_payload = llm_payload({"corrections": [], "deletions": [], "captions": []})
