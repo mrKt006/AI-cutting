@@ -1004,10 +1004,34 @@ def _caption_boundary_repair_source(
     error_text = "\n".join(f"- {item}" for item in errors[:20])
     return (
         "上一次字幕边界编号无法被程序精确执行。程序不会猜测、补写、排序或改变你的断句决定。\n"
-        "请重新阅读完整原文，只返回完整的边界编号列表，每行一个；不要返回原文、JSON或解释。\n"
+        "你必须修改上一次编号列表，不能原样返回。每个超限字幕的错误信息都给出了其内部允许新增的 B 编号；"
+        "请从中选择语义最自然的边界。\n"
+        "重新阅读完整原文，只返回修复后的完整边界编号列表，每行一个；不要返回原文、JSON或解释。\n"
         f"错误：\n{error_text}\n\n"
         f"上一次输出：\n{previous_response}\n\n"
         f"原始输入：\n{original_source}"
+    )
+
+
+def _caption_boundary_addition_source(
+    *,
+    original_source: str,
+    previous_response: str,
+    errors: list[str],
+) -> str:
+    error_text = "\n".join(f"- {item}" for item in errors[:20])
+    return (
+        "第一次字幕规划已经保留，不要重写完整列表。现在只修复超限字幕。\n"
+        "每条错误都给出了该字幕内部允许新增的 B 编号；你必须为每条错误选择一个或多个语义最自然的编号，"
+        "并确保新增后分成的每一条字幕都不超过 11 个可见字符。不要选择靠近首尾、仍会留下超限字幕的编号。\n"
+        "长度合规只是硬约束，不是选点目标。禁止按字数平均切分；禁止切开多字词、专名、固定短语、"
+        "修饰语与中心词、动词与必要宾语，也不能让下一条以依附前文的单字开头。\n"
+        "在返回编号前，必须用每个候选分别还原左右两条字幕并朗读；只选择左右两条都自然、"
+        "观众单独看到也能理解当前表达任务的编号。\n"
+        "只返回需要新增的 B 编号，每行一个。禁止重复旧编号，禁止返回原文、JSON、解释或 NO_BREAK。\n"
+        f"超限错误：\n{error_text}\n\n"
+        f"第一次完整编号列表：\n{previous_response}\n\n"
+        f"完整原文与全部合法边界：\n{original_source}"
     )
 
 
@@ -1019,11 +1043,13 @@ def _materialize_exact_markdown_captions(
     style: dict[str, Any] | None,
     width: int | None,
     height: int | None,
+    forbidden_after_indices: set[int] | None = None,
 ) -> dict[str, Any]:
     """Execute AI caption boundaries without adding, moving, or ranking them locally."""
     if not tokens:
         raise ValueError("字幕断句没有可执行 token")
     last_index = len(tokens) - 1
+    forbidden = forbidden_after_indices or set()
     normalized: list[int] = []
     previous = -1
     for item_index, raw_end in enumerate(caption_ends, start=1):
@@ -1035,6 +1061,10 @@ def _materialize_exact_markdown_captions(
             raise ValueError(f"caption_ends[{item_index}] 引用了不存在或末尾 token")
         if end_i <= previous:
             raise ValueError("caption_ends 必须严格递增且不能重复")
+        if end_i in forbidden:
+            raise ValueError(
+                f"caption_ends[{item_index}] 位于不可拆词组内部，不能作为字幕边界"
+            )
         normalized.append(end_i)
         previous = end_i
     normalized.append(last_index)
@@ -1050,6 +1080,7 @@ def _materialize_exact_markdown_captions(
         or 0.0
     )
     captions: list[dict[str, Any]] = []
+    constraint_errors: list[str] = []
     start_i = 0
     for caption_index, end_i in enumerate(normalized, start=1):
         if end_i < start_i:
@@ -1059,16 +1090,33 @@ def _materialize_exact_markdown_captions(
         if not display_text:
             raise ValueError(f"captions[{caption_index}] 为空")
         visible_characters = visible_caption_character_count(display_text)
-        if visible_characters > MAX_AUTO_CAPTION_CHARACTERS:
-            raise ValueError(
-                f"captions[{caption_index}]“{display_text}”有 {visible_characters} 个可见字符，"
-                f"超过 {MAX_AUTO_CAPTION_CHARACTERS} 字硬上限"
-            )
         measured = measure_text(display_text, context) if context is not None else 0.0
+        issue_parts: list[str] = []
+        if visible_characters > MAX_AUTO_CAPTION_CHARACTERS:
+            issue_parts.append(
+                f"有 {visible_characters} 个可见字符，超过 {MAX_AUTO_CAPTION_CHARACTERS} 字硬上限"
+            )
         if hard_width and measured > hard_width + 0.5:
-            raise ValueError(
-                f"captions[{caption_index}]“{display_text}”真实宽度 {measured:.1f}px，"
-                f"超过 {hard_width:.1f}px"
+            issue_parts.append(
+                f"真实宽度 {measured:.1f}px，超过 {hard_width:.1f}px"
+            )
+        if issue_parts:
+            internal_boundaries = [
+                f"B{token_index + 1}"
+                for token_index in range(start_i, end_i)
+                if token_index not in forbidden
+            ]
+            candidate_text = "、".join(internal_boundaries)
+            if candidate_text:
+                repair_instruction = (
+                    f"必须从内部合法边界 [{candidate_text}] 中至少新增一个，并自行选择语义最自然的位置"
+                )
+            else:
+                repair_instruction = "该字幕内部没有合法 token 边界，无法通过字幕断句修复"
+            constraint_errors.append(
+                f"captions[{caption_index}]“{display_text}”"
+                + "；".join(issue_parts)
+                + f"；{repair_instruction}"
             )
         captions.append(
             {
@@ -1083,6 +1131,8 @@ def _materialize_exact_markdown_captions(
         start_i = end_i + 1
     if start_i != len(tokens):
         raise ValueError("字幕断句没有完整覆盖全部保留 token")
+    if constraint_errors:
+        raise ValueError("；".join(constraint_errors))
 
     semantic_breaks = [
         {
@@ -1105,7 +1155,9 @@ def _materialize_exact_markdown_captions(
         "hard_max_characters": MAX_AUTO_CAPTION_CHARACTERS,
         "layout_capacity": layout,
         "caption_text_source": "local_token_reconstruction",
-        "boundary_source": "ai_only",
+        "boundary_source": "ai_selected_from_word_safe_candidates",
+        "lexical_boundary_source": "local_word_filter",
+        "pruned_word_internal_boundaries": len(forbidden),
         "local_boundary_repairs": 0,
     }
     return {
@@ -1300,9 +1352,13 @@ def _analyze_anchored_markdown(
             retained, layout=layout, style=style, width=width, height=height
         )
         request_input = build_anchored_request(physical, caption_tokens)
+        protected_caption_breaks, lexical_boundary_source = _lexical_protected_breaks(
+            [str(token.get("text") or "") for token in caption_tokens]
+        )
         boundary_transcript, caption_boundary_map = build_caption_boundary_source(
             caption_tokens,
             pause_marker_ms=80,
+            forbidden_after_indices=protected_caption_breaks,
         )
         caption_source = (
             "以下是已经清理的完整口播。文字不可改写；只选择其中已有的 B 编号作为最终字幕边界：\n"
@@ -1323,7 +1379,7 @@ def _analyze_anchored_markdown(
             empty_retries=1,
         )
 
-        def compile_caption_response(raw: str) -> tuple[dict[str, Any], dict[str, Any]]:
+        def parse_caption_response(raw: str) -> dict[str, Any]:
             markup = parse_caption_boundary_ids(raw, caption_boundary_map)
             line_failures = list(markup.get("line_failures") or [])
             if line_failures:
@@ -1332,26 +1388,40 @@ def _analyze_anchored_markdown(
                     for row in line_failures[:8]
                 )
                 raise ValueError(f"字幕标记无法精确执行：{details}")
+            return markup
+
+        def materialize_caption_response(markup: dict[str, Any]) -> dict[str, Any]:
             ends = [int(value) for value in markup.get("caption_ends", [])]
-            result = _materialize_exact_markdown_captions(
+            return _materialize_exact_markdown_captions(
                 ends,
                 caption_tokens,
                 request_input.get("layout") or {},
                 style=style,
                 width=width,
                 height=height,
+                forbidden_after_indices=protected_caption_breaks,
             )
-            return markup, result
 
         caption_first_error = ""
+        caption_markup: dict[str, Any] | None = None
         try:
-            caption_markup, caption_result = compile_caption_response(caption_raw)
+            caption_markup = parse_caption_response(caption_raw)
+            caption_result = materialize_caption_response(caption_markup)
         except ValueError as exc:
             caption_first_error = str(exc)
-            caption_repair_source = _caption_boundary_repair_source(
-                original_source=caption_source,
-                previous_response=caption_raw,
-                errors=[caption_first_error],
+            addition_mode = caption_markup is not None
+            caption_repair_source = (
+                _caption_boundary_addition_source(
+                    original_source=caption_source,
+                    previous_response=caption_raw,
+                    errors=[caption_first_error],
+                )
+                if addition_mode
+                else _caption_boundary_repair_source(
+                    original_source=caption_source,
+                    previous_response=caption_raw,
+                    errors=[caption_first_error],
+                )
             )
             repaired_caption_raw, repaired_caption_trace = call_markdown_model(
                 base_url,
@@ -1360,7 +1430,7 @@ def _analyze_anchored_markdown(
                 system_prompt=caption_prompt,
                 source_text=caption_repair_source,
                 timeout=timeout,
-                reasoning_effort="disabled",
+                reasoning_effort="medium" if addition_mode else "disabled",
                 stage="字幕断句结构修复",
                 empty_retries=1,
             )
@@ -1371,7 +1441,39 @@ def _analyze_anchored_markdown(
             )
             caption_raw = repaired_caption_raw
             try:
-                caption_markup, caption_result = compile_caption_response(caption_raw)
+                repaired_markup = parse_caption_response(repaired_caption_raw)
+                if addition_mode and caption_markup is not None:
+                    existing_ids = list(caption_markup.get("selected_boundary_ids") or [])
+                    repaired_ids = list(
+                        repaired_markup.get("selected_boundary_ids") or []
+                    )
+                    repeated_existing_ids = [
+                        boundary_id
+                        for boundary_id in repaired_ids
+                        if boundary_id in existing_ids
+                    ]
+                    added_ids = [
+                        boundary_id
+                        for boundary_id in repaired_ids
+                        if boundary_id not in existing_ids
+                    ]
+                    if not added_ids:
+                        raise ValueError("字幕断句修复没有返回任何新增边界")
+                    combined_ids = sorted(
+                        [*existing_ids, *added_ids],
+                        key=lambda boundary_id: caption_boundary_map[boundary_id],
+                    )
+                    caption_raw = "\n".join(combined_ids)
+                    caption_markup = parse_caption_response(caption_raw)
+                    caption_trace["repair_mode"] = "additional_boundaries"
+                    caption_trace["repair_additions"] = added_ids
+                    caption_trace["repair_repeated_existing_ids"] = (
+                        repeated_existing_ids
+                    )
+                else:
+                    caption_markup = repaired_markup
+                    caption_trace["repair_mode"] = "complete_replacement"
+                caption_result = materialize_caption_response(caption_markup)
             except ValueError as repair_exc:
                 raise ValueError(
                     f"字幕断句修复后仍无法精确执行：{repair_exc}"
@@ -1394,6 +1496,9 @@ def _analyze_anchored_markdown(
                 "latency_ms": int(caption_trace.get("latency_ms") or 0),
                 "model": fast_model or reasoning_model,
             }
+        )
+        caption_result.setdefault("validation", {})["lexical_boundary_source"] = (
+            lexical_boundary_source
         )
 
         original_index = {
@@ -1482,6 +1587,12 @@ def _analyze_anchored_markdown(
                 or MAX_AUTO_CAPTION_CHARACTERS
             ),
             "boundary_source": caption_validation.get("boundary_source", "ai_only"),
+            "lexical_boundary_source": caption_validation.get(
+                "lexical_boundary_source", "unknown"
+            ),
+            "pruned_word_internal_boundaries": int(
+                caption_validation.get("pruned_word_internal_boundaries", 0) or 0
+            ),
             "local_boundary_repairs": int(
                 caption_validation.get("local_boundary_repairs", 0) or 0
             ),

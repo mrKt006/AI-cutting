@@ -19,7 +19,11 @@ from markdown_edit import (  # noqa: E402
     parse_caption_markdown,
     parse_semantic_markdown,
 )
-from llm_analysis import analyze_transcript, apply_high_confidence_corrections  # noqa: E402
+from llm_analysis import (  # noqa: E402
+    _lexical_protected_breaks,
+    analyze_transcript,
+    apply_high_confidence_corrections,
+)
 from main import _ai_removal_segments  # noqa: E402
 from make_subtitle import TimingSegment  # noqa: E402
 from subtitle_layout import build_layout_capacity  # noqa: E402
@@ -179,6 +183,22 @@ def check_boundary_id_protocol_is_immutable() -> None:
     assert "允许集合" in unknown["line_failures"][0]["reason"], unknown
     no_break = parse_caption_boundary_ids("NO_BREAK", boundary_map)
     assert not no_break["line_failures"] and not no_break["caption_ends"], no_break
+    protected_source, protected_map = build_caption_boundary_source(
+        tokens,
+        forbidden_after_indices={5, 6},
+    )
+    assert "<B6>" not in protected_source and "<B7>" not in protected_source
+    assert "B6" not in protected_map and "B7" not in protected_map
+    phrase_tokens = _tokens(list("别再说视频号做不起来了"))
+    protected_breaks, _ = _lexical_protected_breaks(
+        [str(token["text"]) for token in phrase_tokens]
+    )
+    phrase_source, phrase_map = build_caption_boundary_source(
+        phrase_tokens,
+        forbidden_after_indices=protected_breaks,
+    )
+    assert "<B4>" not in phrase_source and "<B5>" not in phrase_source
+    assert "B4" not in phrase_map and "B5" not in phrase_map
 
 
 class _FakeResponse:
@@ -380,19 +400,25 @@ def check_semantic_format_failure_is_repaired_by_ai_then_executed() -> None:
 
 
 def check_caption_overflow_is_returned_to_ai_not_locally_split() -> None:
-    pieces = list("一二三四五六七八九十甲乙")
+    pieces = list("一二三四五六七八九十甲乙丙丁戊")
     tokens = _tokens(pieces)
     style = _analysis_style()
     layout = build_layout_capacity(style, 1920, 1080)
     semantic = "@M0001 " + "".join(pieces)
-    overflow = "NO_BREAK"
-    repaired = "B6"
+    overflow = "B3"
+    repaired = "B3\nB9"
     responses = [
         (semantic, _trace("语义编辑", semantic)),
         (overflow, _trace("字幕断句", overflow)),
         (repaired, _trace("字幕断句结构修复", repaired)),
     ]
-    with patch("llm_analysis.call_markdown_model", side_effect=responses) as mocked:
+    with (
+        patch("llm_analysis.call_markdown_model", side_effect=responses) as mocked,
+        patch(
+            "llm_analysis._lexical_protected_breaks",
+            return_value=(set(), "test"),
+        ),
+    ):
         result = analyze_transcript(
             tokens,
             base_url="https://example.invalid/v1",
@@ -412,12 +438,23 @@ def check_caption_overflow_is_returned_to_ai_not_locally_split() -> None:
     assert mocked.call_count == 3, mocked.call_count
     assert result["api_calls"] == 3, result
     assert [row["display_text"] for row in result["captions"]] == [
-        "一二三四五六",
-        "七八九十甲乙",
+        "一二三",
+        "四五六七八九",
+        "十甲乙丙丁戊",
     ], result
     assert result["layout_decision"]["source"] == "anchored_markdown_ai_boundaries", result
     assert result["validation"]["local_boundary_repairs"] == 0, result
     assert result["decision_traces"][1]["structure_repair_count"] == 1, result
+    assert mocked.call_args_list[1].kwargs.get("reasoning_effort") == "disabled"
+    repair_source = str(mocked.call_args_list[2].kwargs.get("source_text") or "")
+    assert "只返回需要新增的 B 编号" in repair_source, repair_source
+    assert "[B4、B5、B6、B7、B8、B9、B10、B11、B12、B13、B14]" in repair_source, repair_source
+    assert "语义最自然的编号" in repair_source, repair_source
+    assert "禁止按字数平均切分" in repair_source, repair_source
+    assert mocked.call_args_list[2].kwargs.get("reasoning_effort") == "medium"
+    assert result["decision_traces"][1]["repair_mode"] == "additional_boundaries", result
+    assert result["decision_traces"][1]["repair_additions"] == ["B9"], result
+    assert result["decision_traces"][1]["repair_repeated_existing_ids"] == ["B3"], result
 
 
 def check_caption_rewrite_is_rejected_then_repaired_with_boundary_id() -> None:
@@ -457,7 +494,10 @@ def check_caption_rewrite_is_rejected_then_repaired_with_boundary_id() -> None:
     trace = result["decision_traces"][1]
     assert trace["structure_repair_count"] == 1, trace
     assert "只允许返回边界编号" in trace["structure_repair_reasons"][0], trace
-    assert result["validation"]["boundary_source"] == "ai_only", result
+    assert (
+        result["validation"]["boundary_source"]
+        == "ai_selected_from_word_safe_candidates"
+    ), result
     assert result["validation"]["local_boundary_repairs"] == 0, result
 
 

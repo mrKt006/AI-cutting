@@ -462,7 +462,7 @@ def api_ai_lab_context(job_id: str, item: str = "001") -> dict[str, Any]:
                     "label": "Flash · 字幕断句",
                     "model": fast_model,
                     "thinking": "关闭",
-                    "input": "Pro 清理后的全文、真实停顿、@C 技术锚点",
+                    "input": "Pro 清理后的完整原文、真实停顿、可选 B 边界编号",
                 },
             ]
             if protocol == MARKDOWN_PROTOCOL_VERSION

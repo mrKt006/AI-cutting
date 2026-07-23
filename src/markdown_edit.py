@@ -11,7 +11,7 @@ from typing import Any
 
 MARKDOWN_PROTOCOL_VERSION = "anchored-markdown-v2"
 MARKDOWN_SEMANTIC_PROMPT_VERSION = "2026-07-23-anchored-markdown-semantic-v5"
-MARKDOWN_CAPTION_PROMPT_VERSION = "2026-07-23-boundary-id-caption-v3"
+MARKDOWN_CAPTION_PROMPT_VERSION = "2026-07-23-boundary-id-caption-v8"
 
 SEMANTIC_MARKDOWN_PROMPT = """你是中文口播视频的语义剪辑导演。你的唯一内容目标是：从完整口播中保留说话者最后一次成功、完整、自然的表达，让成片没有口吃、假起始和被后文取代的失败版本。
 
@@ -54,14 +54,15 @@ B20
 NO_BREAK
 
 规则：
-1. 你必须连续阅读整份原文；边界标记只是可选择的位置，不代表句子、气口或段落。
+1. 你必须连续阅读整份原文；程序已去掉能够确定的词内位置，但剩余 B 仍只是技术候选，不代表句子、气口或段落，存在绝不代表应该选择。
 2. 只能返回输入中真实存在的 B 编号，禁止返回文字、标点、代码块、说明或自行创造编号。
 3. 每条字幕最多 11 个可见字符；英文词、数字单位和连续字母算一个不可拆整体。
 4. 先按完整语义成分断：完整小句、话题、时间地点状语、并列项、完整名词短语或完整动宾结构。
 5. 禁止拆词、专名、数字单位、修饰语与中心词、介词结构、否定结构、动词与必要宾语。
 6. 连续字幕可以承接，但上一条必须让观众知道正在表达什么，不能出现“你的工厂你的 / 服务……”或“这是一 / 段……”。
 7. 停顿只是参考。即使有停顿也不能制造坏断句；即使没有明显停顿，超过 11 字也必须在最自然的位置拆开。
-8. 输出前根据所选编号还原并逐条数一遍字符，连续朗读相邻两条；发现歧义、回读或残句就重新选择编号。
+8. 第一条和最后一条也必须自然完整；禁止在开头或结尾留下单独的代词、助词、词根或无法独立理解的单字。
+9. 输出前根据所选编号还原并逐条数一遍字符，连续朗读相邻两条；逐个检查每个 B 是否切开词组，并检查最后一条；发现歧义、回读、残句或孤字就重新选择编号。
 """
 
 _LINE_RE = re.compile(r"^@(M|C)(\d{4})\s+(.*)$")
@@ -155,16 +156,20 @@ def markdown_source(lines: list[dict[str, Any]]) -> str:
 
 
 def build_caption_boundary_source(
-    tokens: list[dict[str, Any]], *, pause_marker_ms: int = 80
+    tokens: list[dict[str, Any]],
+    *,
+    pause_marker_ms: int = 80,
+    forbidden_after_indices: set[int] | None = None,
 ) -> tuple[str, dict[str, int]]:
     """Serialize the immutable transcript once and expose only selectable boundaries."""
     if not tokens:
         return "", {}
+    forbidden = forbidden_after_indices or set()
     parts: list[str] = []
     boundary_map: dict[str, int] = {}
     for index, token in enumerate(tokens):
         parts.append(str(token.get("text") or ""))
-        if index + 1 >= len(tokens):
+        if index + 1 >= len(tokens) or index in forbidden:
             continue
         boundary_id = f"B{index + 1}"
         boundary_map[boundary_id] = index
