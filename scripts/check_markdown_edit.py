@@ -11,9 +11,11 @@ sys.path.insert(0, str(ROOT / "src"))
 
 from markdown_edit import (  # noqa: E402
     EmptyMarkedTranscriptError,
+    build_caption_boundary_source,
     build_markdown_lines,
     call_markdown_model,
     markdown_source,
+    parse_caption_boundary_ids,
     parse_caption_markdown,
     parse_semantic_markdown,
 )
@@ -155,6 +157,28 @@ def check_caption_boundaries() -> None:
     )
     assert invalid["line_failures"], invalid
     assert "token 内部" in invalid["line_failures"][0]["reason"], invalid
+
+
+def check_boundary_id_protocol_is_immutable() -> None:
+    tokens = _tokens(
+        ["让", "AI", "彻底", "的", "搞懂", "你的", "业", "务"],
+        gaps={2: 0.4},
+    )
+    source, boundary_map = build_caption_boundary_source(tokens)
+    assert source == (
+        "让<B1>AI<B2>彻底<B3|0.4s>的<B4>搞懂<B5>你的<B6>业<B7>务"
+    ), source
+    parsed = parse_caption_boundary_ids("B3\nB7", boundary_map)
+    assert not parsed["line_failures"], parsed
+    assert parsed["caption_ends"] == [2, 6], parsed
+    rewritten = parse_caption_boundary_ids("让AI彻底搞懂你的业务", boundary_map)
+    assert rewritten["line_failures"], rewritten
+    assert "只允许返回边界编号" in rewritten["line_failures"][0]["reason"], rewritten
+    unknown = parse_caption_boundary_ids("B999", boundary_map)
+    assert unknown["line_failures"], unknown
+    assert "允许集合" in unknown["line_failures"][0]["reason"], unknown
+    no_break = parse_caption_boundary_ids("NO_BREAK", boundary_map)
+    assert not no_break["line_failures"] and not no_break["caption_ends"], no_break
 
 
 class _FakeResponse:
@@ -304,7 +328,7 @@ def check_semantic_format_failure_is_repaired_by_ai_then_executed() -> None:
     layout = build_layout_capacity(style, 1920, 1080)
     malformed = "@M0001 [-企=>企业-][-微=>微信-][-刷到-]客户刷到感兴趣"
     repaired = "@M0001 [企=>企业][微=>微信][-刷到-]客户刷到感兴趣"
-    caption = "@C0001 企业微信/客户刷到感兴趣/"
+    caption = "B2"
     responses = [
         (malformed, _trace("语义编辑", malformed)),
         (repaired, _trace("语义编辑格式修复", repaired)),
@@ -361,8 +385,8 @@ def check_caption_overflow_is_returned_to_ai_not_locally_split() -> None:
     style = _analysis_style()
     layout = build_layout_capacity(style, 1920, 1080)
     semantic = "@M0001 " + "".join(pieces)
-    overflow = "@C0001 " + "".join(pieces) + "/"
-    repaired = "@C0001 一二三四五六/七八九十甲乙/"
+    overflow = "NO_BREAK"
+    repaired = "B6"
     responses = [
         (semantic, _trace("语义编辑", semantic)),
         (overflow, _trace("字幕断句", overflow)),
@@ -396,6 +420,47 @@ def check_caption_overflow_is_returned_to_ai_not_locally_split() -> None:
     assert result["decision_traces"][1]["structure_repair_count"] == 1, result
 
 
+def check_caption_rewrite_is_rejected_then_repaired_with_boundary_id() -> None:
+    pieces = ["让", "AI", "彻底", "的", "搞懂", "你的", "业", "务"]
+    tokens = _tokens(pieces)
+    style = _analysis_style()
+    layout = build_layout_capacity(style, 1920, 1080)
+    semantic = "@M0001 " + "".join(pieces)
+    rewritten_transcript = "让AI彻底搞懂你的业务"
+    responses = [
+        (semantic, _trace("语义编辑", semantic)),
+        (rewritten_transcript, _trace("字幕断句", rewritten_transcript)),
+        ("B5", _trace("字幕断句结构修复", "B5")),
+    ]
+    with patch("llm_analysis.call_markdown_model", side_effect=responses) as mocked:
+        result = analyze_transcript(
+            tokens,
+            base_url="https://example.invalid/v1",
+            model="deepseek-v4-flash",
+            api_key="test-key",
+            timeout=1,
+            layout=layout,
+            style=style,
+            width=1920,
+            height=1080,
+            fast_model="deepseek-v4-flash",
+            reasoning_model="deepseek-v4-pro",
+            protocol="anchored-markdown-v2",
+            include_debug=True,
+        )
+    assert result["status"] == "ok", result
+    assert mocked.call_count == 3, mocked.call_count
+    assert [row["display_text"] for row in result["captions"]] == [
+        "让AI彻底的搞懂",
+        "你的业务",
+    ], result
+    trace = result["decision_traces"][1]
+    assert trace["structure_repair_count"] == 1, trace
+    assert "只允许返回边界编号" in trace["structure_repair_reasons"][0], trace
+    assert result["validation"]["boundary_source"] == "ai_only", result
+    assert result["validation"]["local_boundary_repairs"] == 0, result
+
+
 def main() -> int:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8", errors="backslashreplace")
@@ -405,10 +470,12 @@ def main() -> int:
     check_invalid_line_is_isolated()
     check_anchor_relocation_is_lossless()
     check_caption_boundaries()
+    check_boundary_id_protocol_is_immutable()
     check_empty_caption_response_retries_without_thinking()
     check_empty_response_error_identifies_stage()
     check_semantic_format_failure_is_repaired_by_ai_then_executed()
     check_caption_overflow_is_returned_to_ai_not_locally_split()
+    check_caption_rewrite_is_rejected_then_repaired_with_boundary_id()
     print("Anchored Markdown edit checks passed.")
     return 0
 

@@ -101,7 +101,7 @@
                 <input type="password" name="llm_api_key" placeholder="{{ '已保存，留空则不修改' if settings.has_llm_api_key else '粘贴 API Key' }}" autocomplete="off">
               </label>
             </div>
-            <p class="field-note">只发送带行锚点、文字和停顿的文案，不上传音频或视频。Markdown 标记会在本地编译为精确时间轴。</p>
+            <p class="field-note">只发送文字和停顿，不上传音频或视频。Pro 用锚点文案表达语义编辑；Flash 只返回原文中已有的边界编号。</p>
             <div class="submit-row compact-submit-row">
               <button id="test-llm-btn" class="secondary-action" type="button">测试已保存配置</button>
               <span id="test-llm-status" class="field-note" aria-live="polite"></span>

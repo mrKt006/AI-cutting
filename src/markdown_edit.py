@@ -11,7 +11,7 @@ from typing import Any
 
 MARKDOWN_PROTOCOL_VERSION = "anchored-markdown-v2"
 MARKDOWN_SEMANTIC_PROMPT_VERSION = "2026-07-23-anchored-markdown-semantic-v5"
-MARKDOWN_CAPTION_PROMPT_VERSION = "2026-07-23-anchored-markdown-caption-v2"
+MARKDOWN_CAPTION_PROMPT_VERSION = "2026-07-23-boundary-id-caption-v3"
 
 SEMANTIC_MARKDOWN_PROMPT = """你是中文口播视频的语义剪辑导演。你的唯一内容目标是：从完整口播中保留说话者最后一次成功、完整、自然的表达，让成片没有口吃、假起始和被后文取代的失败版本。
 
@@ -41,25 +41,32 @@ SEMANTIC_MARKDOWN_PROMPT = """你是中文口播视频的语义剪辑导演。�
 10.两句话，意思一样，但有一句更详细补充了更多别的信息，这需要考虑是否是因为前一句说错了，这是后补的一句更完整的话，如果是则需要删除前一句不完整的话。
 """
 
-CAPTION_MARKDOWN_PROMPT = """你是中文口播视频的字幕断句导演。输入已经完成纠错和删词。
-你只在原文中插入 / 作为最终字幕边界，不改字、不删字、不返回 JSON、不返回解释。
+CAPTION_MARKDOWN_PROMPT = """你是中文口播视频的字幕断句导演。输入已经完成纠错和删词，是唯一不可改写的事实源。
+全文中的 <B数字> 是程序提供的合法字幕边界；<B数字|0.4s> 同时表示该位置有真实停顿。
+你只选择边界编号，不复写原文，不返回 JSON，不返回解释。
 
-逐行返回，格式必须保持为：
-@C0001 原文/原文/
+输出格式只能是按时间顺序排列的边界编号，每行一个：
+B5
+B12
+B20
+
+如果整份口播只需要一条字幕，返回：
+NO_BREAK
 
 规则：
-1. @C 行只是定位容器，不天然代表字幕边界；只有你插入的 / 才是边界。
-2. 去掉全部 / 和 [0.4s] 后，每行必须与输入原文逐字、逐序一致。每行必须且只能出现一次。
+1. 你必须连续阅读整份原文；边界标记只是可选择的位置，不代表句子、气口或段落。
+2. 只能返回输入中真实存在的 B 编号，禁止返回文字、标点、代码块、说明或自行创造编号。
 3. 每条字幕最多 11 个可见字符；英文词、数字单位和连续字母算一个不可拆整体。
 4. 先按完整语义成分断：完整小句、话题、时间地点状语、并列项、完整名词短语或完整动宾结构。
 5. 禁止拆词、专名、数字单位、修饰语与中心词、介词结构、否定结构、动词与必要宾语。
 6. 连续字幕可以承接，但上一条必须让观众知道正在表达什么，不能出现“你的工厂你的 / 服务……”或“这是一 / 段……”。
 7. 停顿只是参考。即使有停顿也不能制造坏断句；即使没有明显停顿，超过 11 字也必须在最自然的位置拆开。
-8. 输出前逐条数一遍字符，并连续朗读相邻两条；发现歧义、回读或残句就重新选择边界。
+8. 输出前根据所选编号还原并逐条数一遍字符，连续朗读相邻两条；发现歧义、回读或残句就重新选择编号。
 """
 
 _LINE_RE = re.compile(r"^@(M|C)(\d{4})\s+(.*)$")
 _PAUSE_RE = re.compile(r"\[(\d+(?:\.\d+)?)s\]")
+_BOUNDARY_ID_RE = re.compile(r"^B([1-9]\d*)$")
 
 
 class EmptyMarkedTranscriptError(ValueError):
@@ -145,6 +152,90 @@ def build_markdown_lines(
 
 def markdown_source(lines: list[dict[str, Any]]) -> str:
     return "\n".join(f"@{row['line_id']} {row['inline_text']}" for row in lines)
+
+
+def build_caption_boundary_source(
+    tokens: list[dict[str, Any]], *, pause_marker_ms: int = 80
+) -> tuple[str, dict[str, int]]:
+    """Serialize the immutable transcript once and expose only selectable boundaries."""
+    if not tokens:
+        return "", {}
+    parts: list[str] = []
+    boundary_map: dict[str, int] = {}
+    for index, token in enumerate(tokens):
+        parts.append(str(token.get("text") or ""))
+        if index + 1 >= len(tokens):
+            continue
+        boundary_id = f"B{index + 1}"
+        boundary_map[boundary_id] = index
+        pause_ms = _pause_after_ms(tokens, index)
+        if pause_ms >= pause_marker_ms:
+            parts.append(f"<{boundary_id}|{pause_ms / 1000:.1f}s>")
+        else:
+            parts.append(f"<{boundary_id}>")
+    return "".join(parts), boundary_map
+
+
+def parse_caption_boundary_ids(
+    raw: str, boundary_map: dict[str, int]
+) -> dict[str, Any]:
+    """Parse a finite selection of known boundary IDs without accepting transcript text."""
+    value = _strip_fence(raw)
+    failures: list[dict[str, Any]] = []
+    if not value:
+        failures.append({"line_id": "", "reason": "模型没有返回任何字幕边界"})
+        return {
+            "caption_ends": [],
+            "selected_boundary_ids": [],
+            "line_failures": failures,
+            "line_count": 0,
+            "valid_line_count": 0,
+            "raw_response": raw,
+        }
+    if value == "NO_BREAK":
+        return {
+            "caption_ends": [],
+            "selected_boundary_ids": [],
+            "line_failures": [],
+            "line_count": 1,
+            "valid_line_count": 1,
+            "raw_response": raw,
+        }
+    pieces = [piece for piece in re.split(r"[\s,，]+", value) if piece]
+    selected: list[str] = []
+    ends: list[int] = []
+    previous = -1
+    for piece in pieces:
+        if not _BOUNDARY_ID_RE.fullmatch(piece):
+            failures.append({
+                "line_id": "",
+                "reason": f"只允许返回边界编号，发现非法内容“{piece[:40]}”",
+            })
+            continue
+        if piece not in boundary_map:
+            failures.append({
+                "line_id": piece,
+                "reason": "边界编号不在本次原文的允许集合中",
+            })
+            continue
+        end_i = int(boundary_map[piece])
+        if piece in selected:
+            failures.append({"line_id": piece, "reason": "边界编号重复"})
+            continue
+        if end_i <= previous:
+            failures.append({"line_id": piece, "reason": "边界编号没有按时间顺序排列"})
+            continue
+        selected.append(piece)
+        ends.append(end_i)
+        previous = end_i
+    return {
+        "caption_ends": ends,
+        "selected_boundary_ids": selected,
+        "line_failures": failures,
+        "line_count": len(pieces),
+        "valid_line_count": len(selected),
+        "raw_response": raw,
+    }
 
 
 def _strip_fence(raw: str) -> str:

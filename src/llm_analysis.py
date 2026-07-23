@@ -38,10 +38,11 @@ from markdown_edit import (
     MARKDOWN_PROTOCOL_VERSION,
     MARKDOWN_SEMANTIC_PROMPT_VERSION,
     SEMANTIC_MARKDOWN_PROMPT,
+    build_caption_boundary_source,
     build_markdown_lines,
     call_markdown_model,
     markdown_source,
-    parse_caption_markdown,
+    parse_caption_boundary_ids,
     parse_semantic_markdown,
 )
 from semantic_edit import SEMANTIC_EDIT_VERSION, SEMANTIC_PROMPT_VERSION, analyze_semantic_edits
@@ -994,6 +995,22 @@ def _markdown_structure_repair_source(
     )
 
 
+def _caption_boundary_repair_source(
+    *,
+    original_source: str,
+    previous_response: str,
+    errors: list[str],
+) -> str:
+    error_text = "\n".join(f"- {item}" for item in errors[:20])
+    return (
+        "上一次字幕边界编号无法被程序精确执行。程序不会猜测、补写、排序或改变你的断句决定。\n"
+        "请重新阅读完整原文，只返回完整的边界编号列表，每行一个；不要返回原文、JSON或解释。\n"
+        f"错误：\n{error_text}\n\n"
+        f"上一次输出：\n{previous_response}\n\n"
+        f"原始输入：\n{original_source}"
+    )
+
+
 def _materialize_exact_markdown_captions(
     caption_ends: list[int],
     tokens: list[dict[str, Any]],
@@ -1283,12 +1300,13 @@ def _analyze_anchored_markdown(
             retained, layout=layout, style=style, width=width, height=height
         )
         request_input = build_anchored_request(physical, caption_tokens)
-        caption_lines = build_markdown_lines(
-            caption_tokens, prefix="C", max_characters=44, pause_marker_ms=80
+        boundary_transcript, caption_boundary_map = build_caption_boundary_source(
+            caption_tokens,
+            pause_marker_ms=80,
         )
         caption_source = (
-            "以下是已经清理的完整口播。请逐行插入最终字幕边界：\n"
-            + markdown_source(caption_lines)
+            "以下是已经清理的完整口播。文字不可改写；只选择其中已有的 B 编号作为最终字幕边界：\n"
+            + boundary_transcript
         )
         caption_prompt = str(
             semantic_prompts.get("markdown_caption") or CAPTION_MARKDOWN_PROMPT
@@ -1306,7 +1324,7 @@ def _analyze_anchored_markdown(
         )
 
         def compile_caption_response(raw: str) -> tuple[dict[str, Any], dict[str, Any]]:
-            markup = parse_caption_markdown(raw, caption_lines, caption_tokens)
+            markup = parse_caption_boundary_ids(raw, caption_boundary_map)
             line_failures = list(markup.get("line_failures") or [])
             if line_failures:
                 details = "；".join(
@@ -1330,11 +1348,10 @@ def _analyze_anchored_markdown(
             caption_markup, caption_result = compile_caption_response(caption_raw)
         except ValueError as exc:
             caption_first_error = str(exc)
-            caption_repair_source = _markdown_structure_repair_source(
+            caption_repair_source = _caption_boundary_repair_source(
                 original_source=caption_source,
                 previous_response=caption_raw,
                 errors=[caption_first_error],
-                stage="字幕断句",
             )
             repaired_caption_raw, repaired_caption_trace = call_markdown_model(
                 base_url,
