@@ -445,6 +445,7 @@ def check_caption_overflow_is_returned_to_ai_not_locally_split() -> None:
     assert result["layout_decision"]["source"] == "anchored_markdown_ai_boundaries", result
     assert result["validation"]["local_boundary_repairs"] == 0, result
     assert result["decision_traces"][1]["structure_repair_count"] == 1, result
+    assert mocked.call_args_list[1].kwargs.get("model") == "deepseek-v4-flash"
     assert mocked.call_args_list[1].kwargs.get("reasoning_effort") == "disabled"
     repair_source = str(mocked.call_args_list[2].kwargs.get("source_text") or "")
     assert "只返回需要新增的 B 编号" in repair_source, repair_source

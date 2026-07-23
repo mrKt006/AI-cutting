@@ -27,7 +27,7 @@
         <div>
           <p class="section-kicker">开发与验收 · {{ prompt_version }}</p>
           <h1>AI 字幕实验室</h1>
-          <p>用真实音视频检查当前生产链路：Pro 语义编辑 → Flash 字幕断句；实验结果不会覆盖原任务。</p>
+          <p>用真实音视频检查当前生产链路：Pro 清理文案 → 一个 Flash 根据完整口播与停顿生成最终字幕；实验结果不会覆盖原任务。</p>
         </div>
         <div id="run-state" class="lab-run-state idle" role="status" aria-live="polite">等待运行</div>
       </header>
@@ -58,7 +58,7 @@
           <div class="lab-prompt-tabs" role="tablist" aria-label="实际执行阶段提示词">
             {% if ai_lab_protocol == 'anchored-markdown-v2' %}
             <button class="lab-prompt-tab is-active" type="button" role="tab" aria-selected="true" data-prompt="candidate">① Pro · 语义编辑</button>
-            <button class="lab-prompt-tab" type="button" role="tab" aria-selected="false" data-prompt="caption">② Flash · 字幕断句</button>
+            <button class="lab-prompt-tab" type="button" role="tab" aria-selected="false" data-prompt="caption">② Flash · 最终字幕断句</button>
             {% else %}
             <button class="lab-prompt-tab is-active" type="button" role="tab" aria-selected="true" data-prompt="candidate">候选发现</button>
             <button class="lab-prompt-tab" type="button" role="tab" aria-selected="false" data-prompt="review">独立复核</button>
@@ -72,9 +72,9 @@
             <span id="prompt-count">0 字</span>
             <span>Ctrl + Enter 运行</span>
           </div>
-          <button id="run-lab" class="primary-button lab-run-button" type="button">运行 Pro → Flash</button>
+          <button id="run-lab" class="primary-button lab-run-button" type="button">运行文案清理 → 最终断句</button>
           {% if ai_lab_protocol == 'anchored-markdown-v2' %}
-          <p class="lab-safety-note">这里展示并提交生产实际使用的两份完整提示词：Pro 开启思考做语义编辑，Flash 快速选择原文边界编号。页面中修改的内容会原样用于本次实验运行。</p>
+          <p class="lab-safety-note">这里展示并提交生产实际使用的两份完整提示词：语义编辑与字幕断句互不混做；最终只由一个 Flash 结合完整原文、真实停顿和 11 字上限选择边界。页面修改只用于本次实验。</p>
           {% else %}
           <p class="lab-safety-note">当前设置使用旧版结构化决策协议，因此仍显示候选、独立复核和疑难复核阶段。</p>
           {% endif %}
@@ -115,7 +115,7 @@
             <button class="lab-tab" role="tab" aria-selected="false" aria-controls="response-pane" id="response-tab" type="button">AI 原始返回</button>
           </div>
           <section id="request-pane" class="lab-code-pane" role="tabpanel" aria-labelledby="request-tab">
-            <p>运行前显示 Pro 的真实用户消息；运行后显示 Pro 与 Flash 两次调用各自的真实用户消息、模型和思考开关。系统提示词就是左侧当前页签中的完整文本。</p>
+            <p>运行前显示真实用户消息；运行后显示文案清理与最终断句各自的用户消息、模型和思考强度。系统提示词就是左侧当前页签中的完整文本。</p>
             <pre id="request-json">正在载入真实 token…</pre>
           </section>
           <section id="response-pane" class="lab-code-pane" role="tabpanel" aria-labelledby="response-tab" hidden>
@@ -377,7 +377,7 @@
         setRunState(error.message || "运行失败", "failed");
       } finally {
         runButton.disabled = false;
-        runButton.textContent = sourceContext?.protocol === "anchored-markdown-v2" ? "运行 Pro → Flash" : "运行完整语义链路";
+        runButton.textContent = sourceContext?.protocol === "anchored-markdown-v2" ? "运行文案清理 → 最终断句" : "运行完整语义链路";
       }
     }
     document.getElementById("reset-prompt").addEventListener("click", () => {

@@ -1644,7 +1644,7 @@ def _analyze_anchored_markdown(
                         },
                         {
                             "order": 2,
-                            "stage": "Flash · 字幕断句",
+                            "stage": "Flash · 最终字幕断句",
                             "model": fast_model or reasoning_model,
                             "thinking": "disabled",
                             "user_message": caption_source,

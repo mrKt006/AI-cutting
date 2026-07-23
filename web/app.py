@@ -459,7 +459,7 @@ def api_ai_lab_context(job_id: str, item: str = "001") -> dict[str, Any]:
                 {
                     "order": 2,
                     "key": "caption",
-                    "label": "Flash · 字幕断句",
+                    "label": "Flash · 最终字幕断句",
                     "model": fast_model,
                     "thinking": "关闭",
                     "input": "Pro 清理后的完整原文、真实停顿、可选 B 边界编号",
