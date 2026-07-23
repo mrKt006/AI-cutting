@@ -58,7 +58,7 @@
               <div class="runtime-item {{ 'ok' if env.llm_ready else 'warn' }}">
                 <span>字幕语义模型</span>
                 <strong>{{ '已配置' if env.llm_ready else '未配置' }}</strong>
-                <small>{{ '新任务会自动分析字幕。' if env.llm_ready else '可选；未配置时使用本地断句算法。' }}</small>
+                <small>{{ '新任务会自动执行语义编辑与字幕断句。' if env.llm_ready else '必须配置；未配置时无法生成 AI 最终字幕。' }}</small>
               </div>
             </div>
           </fieldset>
@@ -79,22 +79,22 @@
                 <input type="text" name="llm_model" value="{{ settings.llm_model }}" placeholder="旧任务兼容，可留空" autocomplete="off">
               </label>
               <label class="field">
-                <span>快速语义模型</span>
+                <span>字幕断句模型</span>
                 <input type="text" name="llm_fast_model" value="{{ settings.llm_fast_model }}" placeholder="deepseek-v4-flash" autocomplete="off">
-                <small class="field-note">负责全文候选、常规复核和字幕规划。</small>
+                <small class="field-note">Flash 读取已编辑文案，只决定每条字幕在哪里结束。</small>
               </label>
               <label class="field">
-                <span>疑难复核模型</span>
+                <span>语义编辑模型</span>
                 <input type="text" name="llm_reasoning_model" value="{{ settings.llm_reasoning_model }}" placeholder="deepseek-v4-pro" autocomplete="off">
-                <small class="field-note">仅在语义重复、关键内容或判断分歧时调用。</small>
+                <small class="field-note">Pro 阅读全文，直接决定纠错与删除；程序不改写其语义决定。</small>
               </label>
               <label class="field">
                 <span>AI 文案协议</span>
                 <select name="llm_protocol">
-                  <option value="anchored-markdown-v2" {{ 'selected' if settings.llm_protocol == 'anchored-markdown-v2' else '' }}>带锚点文案标记（实验）</option>
+                  <option value="anchored-markdown-v2" {{ 'selected' if settings.llm_protocol == 'anchored-markdown-v2' else '' }}>带锚点文案执行（当前）</option>
                   <option value="semantic-json-v1" {{ 'selected' if settings.llm_protocol == 'semantic-json-v1' else '' }}>旧版结构化决策</option>
                 </select>
-                <small class="field-note">实验协议让模型直接标记自然文案，程序再映射到时间轴。</small>
+                <small class="field-note">模型直接标记自然文案；程序只校验格式、索引、覆盖、宽度并映射时间轴。</small>
               </label>
               <label class="field">
                 <span>API 密钥</span>

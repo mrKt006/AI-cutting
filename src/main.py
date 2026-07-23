@@ -18,6 +18,11 @@ from ffmpeg_utils import media_duration, require_tool, video_size
 from make_cover import make_cover
 from llm_analysis import PROMPT_VERSION, analyze_transcript, apply_high_confidence_corrections
 from caption_planner import CAPTION_WINDOW_PROMPT_VERSION
+from markdown_edit import (
+    MARKDOWN_CAPTION_PROMPT_VERSION,
+    MARKDOWN_PROTOCOL_VERSION,
+    MARKDOWN_SEMANTIC_PROMPT_VERSION,
+)
 from semantic_edit import SEMANTIC_PROMPT_VERSION
 from make_subtitle import TimingSegment, make_cues_from_segmented_timings, write_ass, write_srt
 from render_video import burn_subtitles
@@ -169,11 +174,17 @@ def main() -> int:
             _stage_checkpoint(args, "alignment")
 
             analysis = _load_checkpoint(checkpoint_dir, "analysis")
-            expected_analysis_prompt = (
-                f"{SEMANTIC_PROMPT_VERSION}+{CAPTION_WINDOW_PROMPT_VERSION}"
-                if args.llm_fast_model
-                else PROMPT_VERSION
-            )
+            if args.llm_fast_model and args.llm_protocol == MARKDOWN_PROTOCOL_VERSION:
+                expected_analysis_prompt = (
+                    f"{MARKDOWN_SEMANTIC_PROMPT_VERSION}+"
+                    f"{MARKDOWN_CAPTION_PROMPT_VERSION}"
+                )
+            elif args.llm_fast_model:
+                expected_analysis_prompt = (
+                    f"{SEMANTIC_PROMPT_VERSION}+{CAPTION_WINDOW_PROMPT_VERSION}"
+                )
+            else:
+                expected_analysis_prompt = PROMPT_VERSION
             analysis_stale = bool(
                 args.llm_enabled
                 and analysis
@@ -771,10 +782,21 @@ def _ai_removal_segments(
     removed: list[Segment] = []
     applied: list[dict] = []
     skipped: list[dict] = []
+    ai_direct_execution = (
+        str(analysis.get("pipeline_version") or "") == MARKDOWN_PROTOCOL_VERSION
+    )
     for operation in analysis.get("delete_ranges", []):
         kind = str(operation.get("type") or "redundant")
-        confidence = float(operation.get("confidence", 0))
-        ids = [str(item) for item in operation.get("token_ids", []) if str(item) in token_index]
+        raw_ids = [str(item) for item in operation.get("token_ids", [])]
+        ids = [item for item in raw_ids if item in token_index]
+        if ai_direct_execution and (not raw_ids or len(ids) != len(raw_ids)):
+            skipped.append({**operation, "skip_reason": "invalid_token_reference"})
+            continue
+        confidence = (
+            None
+            if ai_direct_execution
+            else float(operation.get("confidence", 0))
+        )
         independent_review = operation.get("independent_review") or {}
         semantic_compiled = str(analysis.get("pipeline_version") or "").startswith("semantic-edit-v1")
         if str(analysis.get("pipeline_version") or "").startswith("multistage-v") and not (
@@ -783,7 +805,14 @@ def _ai_removal_segments(
         ):
             skipped.append({**operation, "skip_reason": "independent_review_failed"})
             continue
-        if kind not in allowed_types or (not semantic_compiled and confidence < type_thresholds.get(kind, threshold)) or not ids:
+        if not ai_direct_execution and (
+            kind not in allowed_types
+            or (
+                not semantic_compiled
+                and float(confidence or 0) < type_thresholds.get(kind, threshold)
+            )
+            or not ids
+        ):
             skipped.append({**operation, "skip_reason": "policy_or_confidence"})
             continue
         indices = sorted({token_index[token_id] for token_id in ids})
@@ -809,18 +838,26 @@ def _ai_removal_segments(
                 "end": round(end, 3),
                 "validation": evidence["reason"],
                 "verification": {
-                    "status": "verified",
+                    "status": "executed" if ai_direct_execution else "verified",
                     "method": (
-                        "semantic_edit_compiler"
-                        if semantic_compiled
+                        "ai_decision_plus_deterministic_compiler"
+                        if ai_direct_execution
                         else (
-                            "single_holistic_model_plus_structural_validation"
-                            if str(analysis.get("pipeline_version") or "").startswith("holistic-")
-                            else "independent_model_review_plus_deterministic_evidence"
+                            "semantic_edit_compiler"
+                            if semantic_compiled
+                            else (
+                                "single_holistic_model_plus_structural_validation"
+                                if str(analysis.get("pipeline_version") or "").startswith("holistic-")
+                                else "independent_model_review_plus_deterministic_evidence"
+                            )
                         )
                     ),
                     "candidate_confidence": confidence,
-                    "review_confidence": float(independent_review.get("confidence", confidence)),
+                    "review_confidence": (
+                        None
+                        if ai_direct_execution
+                        else float(independent_review.get("confidence", confidence or 0))
+                    ),
                 },
             }
         )
@@ -1188,8 +1225,14 @@ def _build_automatic_quality_gate(
             f"预设字体“{layout_capacity.get('font_family') or '未知字体'}”未安装，"
             "无法用最终渲染字体验证字幕宽度"
         )
-    semantic_pipeline = str(analysis.get("pipeline_version") or "").startswith("semantic-edit-v1")
-    if str(analysis.get("pipeline_version") or "").startswith("holistic-") or semantic_pipeline:
+    pipeline_version = str(analysis.get("pipeline_version") or "")
+    semantic_pipeline = pipeline_version.startswith("semantic-edit-v1")
+    direct_ai_pipeline = pipeline_version == MARKDOWN_PROTOCOL_VERSION
+    if (
+        pipeline_version.startswith("holistic-")
+        or semantic_pipeline
+        or direct_ai_pipeline
+    ):
         if float(validation.get("caption_coverage", 0)) != 1.0:
             reasons.append("字幕没有完整覆盖全文 token")
         if int(validation.get("pixel_overflows", 0)):
@@ -1204,34 +1247,46 @@ def _build_automatic_quality_gate(
     unverified = [
         item
         for item in analysis.get("applied_delete_ranges", [])
-        if item.get("verification", {}).get("status") != "verified"
+        if item.get("verification", {}).get("status")
+        not in ({"verified", "executed"} if direct_ai_pipeline else {"verified"})
     ]
     if unverified:
-        reasons.append(f"存在 {len(unverified)} 个未经双重验证的删除")
+        reasons.append(
+            f"存在 {len(unverified)} 个没有被程序精确执行的 AI 删除"
+            if direct_ai_pipeline
+            else f"存在 {len(unverified)} 个未经双重验证的删除"
+        )
     critical_uncertain = int(analysis.get("critical_uncertain_count", 0) or 0)
     uncertain_count = int(analysis.get("uncertain_operation_count", 0) or 0)
     if critical_uncertain:
         reasons.append(f"存在 {critical_uncertain} 个关键语义操作缺少音频或独立复核证据")
     elif uncertain_count:
         warnings.append(f"有 {uncertain_count} 个低风险语义候选不确定，已保留原话生成安全成片")
-    if (str(analysis.get("pipeline_version") or "").startswith("holistic-") or semantic_pipeline) and analysis.get("skipped_delete_ranges"):
+    if (
+        pipeline_version.startswith("holistic-")
+        or semantic_pipeline
+        or direct_ai_pipeline
+    ) and analysis.get("skipped_delete_ranges"):
         skipped_count = len(analysis.get("skipped_delete_ranges", []))
-        if validation.get("caption_coverage_basis") == "all_source_tokens_before_verified_deletion":
+        if direct_ai_pipeline:
+            reasons.append(f"存在 {skipped_count} 个无法精确映射到时间轴的 AI 删除")
+        elif validation.get("caption_coverage_basis") == "all_source_tokens_before_verified_deletion":
             warnings.append(f"有 {skipped_count} 个 AI 删除建议未通过本地安全门，已自动保留原文")
         else:
             reasons.append(f"存在 {skipped_count} 个未通过本地安全门的 AI 删除，字幕覆盖无法确认")
-    for index, segment in enumerate(segments[1:], start=2):
-        text = str(segment.text or "").strip()
-        previous_text = str(segments[index - 2].text or "").strip()
-        bad_continuation = (
-            text.startswith("的")
-            or (text.startswith("了") and not text.startswith("了解"))
-            or (text.startswith("系") and previous_text.endswith("体"))
-            or (text.startswith("品") and previous_text.endswith("产"))
-            or (text.startswith("角") and previous_text.endswith(("上", "下")))
-        )
-        if len(text) <= 8 and bad_continuation:
-            reasons.append(f"第 {index} 条字幕以承接字“{text[:1]}”开头")
+    if not direct_ai_pipeline:
+        for index, segment in enumerate(segments[1:], start=2):
+            text = str(segment.text or "").strip()
+            previous_text = str(segments[index - 2].text or "").strip()
+            bad_continuation = (
+                text.startswith("的")
+                or (text.startswith("了") and not text.startswith("了解"))
+                or (text.startswith("系") and previous_text.endswith("体"))
+                or (text.startswith("品") and previous_text.endswith("产"))
+                or (text.startswith("角") and previous_text.endswith(("上", "下")))
+            )
+            if len(text) <= 8 and bad_continuation:
+                reasons.append(f"第 {index} 条字幕以承接字“{text[:1]}”开头")
     if not analysis.get("corrections"):
         warnings.append("本次没有产生自动纠错，请确保 ASR 原文无需修正")
     return {

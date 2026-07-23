@@ -257,25 +257,31 @@
       }
       const reviewById = Object.fromEntries((reviews || []).map((row) => [row.candidate_id, row]));
       const deletionRows = operations.filter((row) => (row.operation || "deletion") === "deletion").map((row) => {
-        const accepted = row.decision_status === "verified";
+        const accepted = ["verified", "accepted", "executed"].includes(row.decision_status);
         const review = reviewById[row.candidate_id] || {};
         const flash = review.flash || row.independent_review || {};
         const pro = review.pro || row.pro_review || {};
         const statusText = accepted ? "将删除" : (row.decision_status === "rejected" ? "已拒绝" : "不确定，保留");
+        const directDecision = row.verification?.status === "model_decision";
+        const evidence = directDecision
+          ? `Pro 直接决定 · ${escapeHtml((row.reason || "语义编辑标记").slice(0, 150))}`
+          : `${escapeHtml(deletionTypeLabel(row.type))} · Flash ${escapeHtml(flash.verdict || "暂无")} ${Math.round(Number(flash.confidence || 0) * 100)}%${pro.verdict ? ` · Pro ${escapeHtml(pro.verdict)} ${Math.round(Number(pro.confidence || 0) * 100)}%` : ""}<br>${escapeHtml((pro.reason || flash.reason || row.reason || "").slice(0, 150))}`;
         return `<button class="lab-decision-row ${accepted ? "accepted" : "rejected"}" type="button" data-start="${row.start || 0}" data-end="${row.end || 0}">
         <span>${statusText}</span>
         <strong>${escapeHtml(row.source_text)}</strong>
-        <small>${escapeHtml(deletionTypeLabel(row.type))} · Flash ${escapeHtml(flash.verdict || "暂无")} ${Math.round(Number(flash.confidence || 0) * 100)}%${pro.verdict ? ` · Pro ${escapeHtml(pro.verdict)} ${Math.round(Number(pro.confidence || 0) * 100)}%` : ""}<br>${escapeHtml((pro.reason || flash.reason || row.reason || "").slice(0, 150))}</small>
+        <small>${evidence}</small>
       </button>`;
       }).join("");
-      const correctionRows = operations.filter((row) => row.operation === "correction").map((row) => `<button class="lab-decision-row corrected" type="button" data-start="${row.start || 0}" data-end="${row.end || 0}">
-        <span>${row.decision_status === "verified" ? "已纠错" : "保留原词"}</span>
+      const operationCorrections = operations.filter((row) => row.operation === "correction");
+      const visibleCorrections = operationCorrections.length ? operationCorrections : corrections;
+      const correctionRows = visibleCorrections.map((row) => `<button class="lab-decision-row corrected" type="button" data-start="${row.start || 0}" data-end="${row.end || 0}">
+        <span>${row.decision_status === "rejected" ? "保留原词" : "将纠错"}</span>
         <strong><s>${escapeHtml(row.source_text)}</s> → ${escapeHtml(row.replacement)}</strong>
         <small>token ${row.start_i}–${row.end_i} · ${escapeHtml((row.final_verdict || row.reason || "").slice(0, 150))}</small>
       </button>`).join("");
       decisionReview.hidden = false;
       decisionReview.innerHTML = `<details open><summary>删除审查 <b>${operations.filter((row) => (row.operation || "deletion") === "deletion").length}</b></summary>${deletionRows || '<p class="lab-none">没有删除候选</p>'}</details>
-        <details ${correctionRows ? "open" : ""}><summary>纠错审查 <b>${operations.filter((row) => row.operation === "correction").length}</b></summary>${correctionRows || '<p class="lab-none">没有纠错候选</p>'}</details>`;
+        <details ${correctionRows ? "open" : ""}><summary>纠错审查 <b>${visibleCorrections.length}</b></summary>${correctionRows || '<p class="lab-none">没有纠错候选</p>'}</details>`;
       decisionReview.querySelectorAll(".lab-decision-row").forEach((button) => button.addEventListener("click", () => {
         if (!sourceVideo.src) return;
         sourceVideo.currentTime = Math.max(0, Number(button.dataset.start || 0) - 0.8);

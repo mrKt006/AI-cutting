@@ -124,10 +124,10 @@ MAX_CONCURRENT_JOBS = max(1, min(4, int(_env_number("AI_CUTTING_MAX_CONCURRENT_J
 JOB_WORKER_SLOTS = threading.BoundedSemaphore(MAX_CONCURRENT_JOBS)
 
 PRESETS = {
-    "natural": {"label": "保守", "decision_label": "AI 保守决策", "noise": "-30dB", "min_silence": 0.45, "padding": 0.12, "auto_edit_mode": "conservative"},
-    "standard": {"label": "标准", "decision_label": "AI 标准决策", "noise": "-28dB", "min_silence": 0.35, "padding": 0.10, "auto_edit_mode": "standard"},
-    "compact": {"label": "紧凑", "decision_label": "AI 标准决策", "noise": "-26dB", "min_silence": 0.30, "padding": 0.08, "auto_edit_mode": "standard"},
-    "aggressive": {"label": "激进", "decision_label": "AI 直接精简", "noise": "-24dB", "min_silence": 0.25, "padding": 0.06, "auto_edit_mode": "aggressive"},
+    "natural": {"label": "保守", "decision_label": "保留更多停顿", "noise": "-30dB", "min_silence": 0.45, "padding": 0.12, "auto_edit_mode": "conservative"},
+    "standard": {"label": "标准", "decision_label": "自然停顿裁切", "noise": "-28dB", "min_silence": 0.35, "padding": 0.10, "auto_edit_mode": "standard"},
+    "compact": {"label": "紧凑", "decision_label": "紧凑停顿裁切", "noise": "-26dB", "min_silence": 0.30, "padding": 0.08, "auto_edit_mode": "standard"},
+    "aggressive": {"label": "激进", "decision_label": "更少停顿保留", "noise": "-24dB", "min_silence": 0.25, "padding": 0.06, "auto_edit_mode": "aggressive"},
 }
 
 STAGES = {
@@ -564,6 +564,16 @@ async def api_ai_lab_run(request: Request) -> dict[str, Any]:
         },
     )
     token_rows = source["tokens"]
+    token_by_id = {
+        str(token.get("id") or ""): token
+        for token in token_rows
+        if str(token.get("id") or "")
+    }
+    token_index_by_id = {
+        str(token.get("id") or ""): index
+        for index, token in enumerate(token_rows)
+        if str(token.get("id") or "")
+    }
     if analysis.get("status") == "ok":
         simulation_segment = TimingSegment(
             start=float(token_rows[0].get("start", 0)),
@@ -572,7 +582,25 @@ async def api_ai_lab_run(request: Request) -> dict[str, Any]:
             tokens=tuple(token_rows),
         )
         _ai_removal_segments([simulation_segment], analysis, source["auto_edit_mode"])
-        production_gate = _build_automatic_quality_gate(analysis, [simulation_segment])
+        gate_segments = []
+        for caption in analysis.get("captions") or []:
+            caption_tokens = [
+                token_by_id[str(token_id)]
+                for token_id in caption.get("token_ids") or []
+                if str(token_id) in token_by_id
+            ]
+            if not caption_tokens:
+                continue
+            gate_segments.append(TimingSegment(
+                start=float(caption_tokens[0].get("start", 0)),
+                end=float(caption_tokens[-1].get("end", caption_tokens[0].get("start", 0))),
+                text=str(caption.get("display_text") or caption.get("text") or ""),
+                tokens=tuple(caption_tokens),
+            ))
+        production_gate = _build_automatic_quality_gate(
+            analysis,
+            gate_segments or [simulation_segment],
+        )
     else:
         production_gate = {
             "passed": False,
@@ -582,16 +610,21 @@ async def api_ai_lab_run(request: Request) -> dict[str, Any]:
         }
     captions = []
     for index, caption in enumerate(analysis.get("captions") or [], start=1):
-        indices = caption.get("source_indices") or []
-        if len(indices) != 2:
+        caption_tokens = [
+            token_by_id[str(token_id)]
+            for token_id in caption.get("token_ids") or []
+            if str(token_id) in token_by_id
+        ]
+        if not caption_tokens:
             continue
-        start_i, end_i = int(indices[0]), int(indices[1])
+        start_i = token_index_by_id[str(caption_tokens[0].get("id") or "")]
+        end_i = token_index_by_id[str(caption_tokens[-1].get("id") or "")]
         captions.append({
             "index": index,
             "start_i": start_i,
             "end_i": end_i,
-            "start": round(float(token_rows[start_i].get("start", 0)), 3),
-            "end": round(float(token_rows[end_i].get("end", 0)), 3),
+            "start": round(float(caption_tokens[0].get("start", 0)), 3),
+            "end": round(float(caption_tokens[-1].get("end", 0)), 3),
             "text": str(caption.get("display_text") or caption.get("text") or ""),
             "width_px": caption.get("width_px"),
         })

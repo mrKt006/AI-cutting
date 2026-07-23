@@ -10,8 +10,8 @@ from typing import Any
 
 
 MARKDOWN_PROTOCOL_VERSION = "anchored-markdown-v2"
-MARKDOWN_SEMANTIC_PROMPT_VERSION = "2026-07-23-anchored-markdown-semantic-v4"
-MARKDOWN_CAPTION_PROMPT_VERSION = "2026-07-23-anchored-markdown-caption-v1"
+MARKDOWN_SEMANTIC_PROMPT_VERSION = "2026-07-23-anchored-markdown-semantic-v5"
+MARKDOWN_CAPTION_PROMPT_VERSION = "2026-07-23-anchored-markdown-caption-v2"
 
 SEMANTIC_MARKDOWN_PROMPT = """你是中文口播视频的语义剪辑导演。你的唯一内容目标是：从完整口播中保留说话者最后一次成功、完整、自然的表达，让成片没有口吃、假起始和被后文取代的失败版本。
 
@@ -24,6 +24,8 @@ SEMANTIC_MARKDOWN_PROMPT = """你是中文口播视频的语义剪辑导演。�
 [-原文-] = 从音视频删除这段原话
 [原文=>正确文字] = 只纠正字幕显示
 其余文字原样保留。每个锚点必须出现且只出现一次，顺序不变。
+删除标记内部绝对不能出现 =>；纠错标记外侧绝对不能添加 -。
+例如只能写 [-刷到-] 和 [企=>企业]，禁止写成 [-企=>企业-]。
 相邻两行在阅读时直接拼接；禁止为了修复技术换行而使用“上一行删字、下一行补回同一个字”的搬运操作。
 
 先判断“表达任务”，再判断字面：
@@ -166,22 +168,6 @@ def _char_boundaries(tokens: list[dict[str, Any]], start_i: int, end_i: int) -> 
     return result
 
 
-def _infer_delete_type(
-    deleted_text: str, source_text: str, start_char: int, end_char: int
-) -> str:
-    left = source_text[:start_char]
-    right = source_text[end_char:]
-    if right.startswith(deleted_text) or left.endswith(deleted_text):
-        return "exact_repeat"
-    if deleted_text in {"嗯", "啊", "呃", "额", "那个", "这个", "就是"}:
-        return "filler"
-    if len(deleted_text) <= 2 and (
-        right.startswith(deleted_text[-1:]) or left.endswith(deleted_text[:1])
-    ):
-        return "stutter"
-    return "false_start"
-
-
 def _parse_semantic_line(
     body: str, row: dict[str, Any], tokens: list[dict[str, Any]]
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
@@ -222,9 +208,8 @@ def _parse_semantic_line(
                 {
                     "operation": "deletion",
                     "source": "anchored_markdown",
-                    "type": _infer_delete_type(deleted_text, source, start_char, end_char),
-                    "confidence": 0.99,
-                    "reason": "Markdown 语义导演标记为失败口播",
+                    "type": "ai_deletion",
+                    "reason": "语义模型明确标记为删除；本地程序只做精确映射",
                     "start_i": start_i,
                     "end_i": end_i,
                     "source_indices": [start_i, end_i],
@@ -262,7 +247,6 @@ def _parse_semantic_line(
                 {
                     "operation": "correction",
                     "source": "anchored_markdown",
-                    "confidence": 0.99,
                     "reason": "Markdown 语义导演标记为 ASR 纠错",
                     "start_i": start_i,
                     "end_i": end_i,
@@ -387,18 +371,14 @@ def parse_semantic_markdown(
     for index, row in enumerate(valid_deletions, start=1):
         row["candidate_id"] = f"md-d{index:04d}"
         row["verification"] = {
-            "status": "verified",
+            "status": "model_decision",
             "method": MARKDOWN_PROTOCOL_VERSION,
-            "candidate_confidence": 0.99,
-            "review_confidence": 0.99,
         }
     for index, row in enumerate(valid_corrections, start=1):
         row["candidate_id"] = f"md-c{index:04d}"
         row["verification"] = {
-            "status": "verified",
+            "status": "model_decision",
             "method": MARKDOWN_PROTOCOL_VERSION,
-            "candidate_confidence": 0.99,
-            "review_confidence": 0.99,
         }
     return {
         "deletions": valid_deletions,
