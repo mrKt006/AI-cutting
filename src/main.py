@@ -21,7 +21,6 @@ from llm_analysis import PROMPT_VERSION, analyze_transcript, apply_high_confiden
 from prosody import extract_prosody_boundaries
 from caption_planner import (
     CAPTION_SEQUENCE_REPAIR_VERSION,
-    CAPTION_WINDOW_PROMPT_VERSION,
 )
 from markdown_edit import (
     MARKDOWN_CAPTION_PROMPT_VERSION,
@@ -30,7 +29,6 @@ from markdown_edit import (
     MARKDOWN_TOKEN_BINDING_VERSION,
 )
 from semantic_compiler import compile_semantic_edits
-from semantic_edit import SEMANTIC_PROMPT_VERSION
 from make_subtitle import TimingSegment, make_cues_from_segmented_timings, write_ass, write_srt
 from render_video import burn_subtitles
 from safe_json import write_json_file
@@ -87,9 +85,9 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--llm-reasoning-model", default=None, help="reasoning model for disputed semantic operations")
     parser.add_argument(
         "--llm-protocol",
-        choices=("anchored-markdown-v2", "semantic-json-v1"),
+        choices=("anchored-markdown-v2",),
         default="anchored-markdown-v2",
-        help="AI-facing edit protocol",
+        help="current AI-facing edit protocol; legacy protocols are read-only",
     )
     parser.add_argument("--business-terms", default="", help="newline-separated protected business terms")
     parser.add_argument("--llm-timeout", type=float, default=120.0, help="LLM request timeout")
@@ -182,16 +180,12 @@ def main() -> int:
             _stage_checkpoint(args, "alignment")
 
             analysis = _load_checkpoint(checkpoint_dir, "analysis")
-            if args.llm_fast_model and args.llm_protocol == MARKDOWN_PROTOCOL_VERSION:
+            if args.llm_fast_model:
                 expected_analysis_prompt = (
                     f"{MARKDOWN_SEMANTIC_PROMPT_VERSION}+"
                     f"{MARKDOWN_CAPTION_PROMPT_VERSION}+"
                     f"{CAPTION_SEQUENCE_REPAIR_VERSION}+"
                     f"{MARKDOWN_TOKEN_BINDING_VERSION}"
-                )
-            elif args.llm_fast_model:
-                expected_analysis_prompt = (
-                    f"{SEMANTIC_PROMPT_VERSION}+{CAPTION_WINDOW_PROMPT_VERSION}"
                 )
             else:
                 expected_analysis_prompt = PROMPT_VERSION

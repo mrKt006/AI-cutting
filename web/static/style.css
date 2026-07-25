@@ -850,18 +850,6 @@ legend {
   white-space: nowrap;
 }
 
-.queue-more {
-  margin-top: 9px;
-}
-
-.queue-more summary {
-  min-height: 32px;
-  color: var(--text-muted);
-  cursor: pointer;
-  font-size: 13px;
-  font-weight: 800;
-}
-
 .empty-state {
   padding: 13px;
   color: var(--text-muted);
@@ -3231,18 +3219,6 @@ legend {
   font-size: 11px;
 }
 
-.button-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 7px;
-  margin-top: 10px;
-}
-
-.button-grid .secondary-action,
-.button-grid .danger-action {
-  width: 100%;
-}
-
 .render-status {
   color: var(--ink-350);
   font-size: 13px;
@@ -4156,9 +4132,7 @@ button.lab-decision-row:focus-visible { outline: 2px solid #60a5fa; outline-offs
 
   .preset,
   .check,
-  .aspect-option,
-  .capcut-switch,
-  .tool-toggle {
+  .capcut-switch {
     min-height: 44px !important;
   }
 

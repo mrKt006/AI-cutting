@@ -56,15 +56,8 @@
           </div>
           <video id="lab-source-video" class="lab-source-video" controls preload="metadata" playsinline hidden></video>
           <div class="lab-prompt-tabs" role="tablist" aria-label="实际执行阶段提示词">
-            {% if ai_lab_protocol == 'anchored-markdown-v2' %}
             <button class="lab-prompt-tab is-active" type="button" role="tab" aria-selected="true" data-prompt="candidate">① Pro · 语义编辑</button>
             <button class="lab-prompt-tab" type="button" role="tab" aria-selected="false" data-prompt="caption">② Flash · 最终字幕断句</button>
-            {% else %}
-            <button class="lab-prompt-tab is-active" type="button" role="tab" aria-selected="true" data-prompt="candidate">候选发现</button>
-            <button class="lab-prompt-tab" type="button" role="tab" aria-selected="false" data-prompt="review">独立复核</button>
-            <button class="lab-prompt-tab" type="button" role="tab" aria-selected="false" data-prompt="pro_review">疑难复核</button>
-            <button class="lab-prompt-tab" type="button" role="tab" aria-selected="false" data-prompt="caption">字幕断句</button>
-            {% endif %}
           </div>
           <label class="sr-only" for="prompt-editor">当前实际执行阶段的完整系统提示词</label>
           <textarea id="prompt-editor" class="lab-prompt-editor" spellcheck="false"></textarea>
@@ -73,11 +66,7 @@
             <span>Ctrl + Enter 运行</span>
           </div>
           <button id="run-lab" class="primary-button lab-run-button" type="button">运行文案清理 → 最终断句</button>
-          {% if ai_lab_protocol == 'anchored-markdown-v2' %}
           <p class="lab-safety-note">这里展示并提交生产实际使用的两份完整提示词：语义编辑与字幕断句互不混做；最终只由一个 Flash 结合完整原文、真实停顿和 11 字上限选择边界。页面修改只用于本次实验。</p>
-          {% else %}
-          <p class="lab-safety-note">当前设置使用旧版结构化决策协议，因此仍显示候选、独立复核和疑难复核阶段。</p>
-          {% endif %}
         </section>
 
         <section class="lab-panel lab-result-panel" aria-labelledby="result-title">

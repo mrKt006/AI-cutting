@@ -106,7 +106,6 @@ def main() -> int:
         'event.key.toLowerCase() === "k"',
         'event.key.toLowerCase() === "l"',
         'id="play-selection-btn"',
-        'id="complete-review-btn"',
         "completeReviewUrl",
         "async function completeReview()",
         'completeReviewBtn.dataset.status = "needs_review"',

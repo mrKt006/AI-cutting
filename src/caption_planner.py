@@ -5,12 +5,12 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
-from semantic_edit import (
+from llm_json_client import (
     SEMANTIC_PAUSE_MARKER_MS,
     SemanticStageError,
-    _add_usage,
-    _call_json_with_retry,
-    _empty_usage,
+    add_usage as _add_usage,
+    call_json_with_retry as _call_json_with_retry,
+    empty_usage as _empty_usage,
 )
 from subtitle_layout import MAX_AUTO_CAPTION_CHARACTERS
 from subtitle_layout import build_layout_context, measure_text

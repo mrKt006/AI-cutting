@@ -32,7 +32,9 @@
         <span id="save-state" class="save-state" title="修改会自动保存，也可按 Ctrl+S 立即保存">已自动保存</span>
         <button id="shortcut-help-btn" class="tool-button" type="button" aria-expanded="false" aria-controls="shortcut-panel">快捷键</button>
         <button id="save-btn" class="secondary-action editor-shortcut-only" type="button" tabindex="-1">保存</button>
+        {% if review_mode %}
         <button id="complete-review-btn" class="secondary-action review-action{% if review_status == 'completed' %} is-complete{% endif %}" type="button" data-status="{{ review_status }}">{{ "已完成复核" if review_status == "completed" else "完成复核" }}</button>
+        {% endif %}
         <button id="render-btn" class="primary-action" type="button" {% if project.preview_source != "clean-no-subtitles" %}disabled title="当前任务没有无字幕精修源，请重新处理后再导出"{% endif %}>导出精修版</button>
       </div>
     </header>
@@ -1922,7 +1924,7 @@
       dirty = value;
       saveState.textContent = dirty ? "等待自动保存" : "已自动保存";
       saveState.classList.toggle("dirty", dirty);
-      if (dirty && completeReviewBtn.dataset.status === "completed") {
+      if (dirty && completeReviewBtn?.dataset.status === "completed") {
         completeReviewBtn.dataset.status = "needs_review";
         completeReviewBtn.textContent = "需重新复核";
         completeReviewBtn.classList.remove("is-complete");
@@ -3617,6 +3619,7 @@
     }
 
     async function completeReview() {
+      if (!completeReviewBtn) return;
       completeReviewBtn.disabled = true;
       const saved = await saveProject();
       if (!saved) {
@@ -3981,7 +3984,7 @@
     document.getElementById("next-btn").addEventListener("click", () => selectByOffset(1));
     playBtn.addEventListener("click", togglePlayback);
     playSelectionBtn.addEventListener("click", previewSelectedClip);
-    completeReviewBtn.addEventListener("click", completeReview);
+    completeReviewBtn?.addEventListener("click", completeReview);
 
     video.addEventListener("play", () => {
       if (!allowSourceClipPlayback && previewClipEndTime === null) {

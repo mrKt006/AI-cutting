@@ -76,7 +76,7 @@
             <span>{{ sample.job_id }}</span>
             <span class="evidence-state {{ 'done' if sample.has_ai_decisions else 'missing' }}">{{ '有' if sample.has_ai_decisions else '缺少' }}</span>
             <span class="evidence-state {{ 'done' if sample.has_completed_review else 'missing' }}">{{ '已完成' if sample.has_completed_review else ('已失效' if sample.review_status == 'needs_review' else '待复核') }}</span>
-            <a class="ghost-button small" href="/jobs/{{ sample.job_id }}/edit?item={{ sample.item_id }}">打开精修台</a>
+            <a class="ghost-button small" href="/jobs/{{ sample.job_id }}/edit?item={{ sample.item_id }}&review=1">研发复核</a>
           </div>
           {% endfor %}
         </div>

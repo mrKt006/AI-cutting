@@ -9,11 +9,8 @@
   "business_terms": [],
   "subtitle_delay": -0.12,
   "detect_disfluency": false,
-  "llm_enabled": false,
   "llm_base_url": "",
-  "llm_model": "",
   "llm_fast_model": "deepseek-v4-flash",
   "llm_reasoning_model": "deepseek-v4-pro",
-  "llm_protocol": "anchored-markdown-v2",
   "llm_api_key": ""
 }

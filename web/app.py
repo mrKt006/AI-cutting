@@ -44,11 +44,9 @@ from style_presets import (  # noqa: E402
     subtitle_to_ass_style,
 )
 from subtitle_layout import build_layout_capacity, analysis_break_sets, segment_tokens, text_overflows, tokens_from_text, wrap_title_text  # noqa: E402
-from anchored_edit_plan import ANCHORED_EDIT_PROMPT, build_anchored_request  # noqa: E402
+from anchored_edit_plan import build_anchored_request  # noqa: E402
 from caption_planner import (  # noqa: E402
     CAPTION_SEQUENCE_REPAIR_VERSION,
-    CAPTION_WINDOW_PROMPT,
-    CAPTION_WINDOW_PROMPT_VERSION,
 )
 from llm_analysis import (  # noqa: E402
     PROMPT_VERSION,
@@ -71,13 +69,6 @@ from markdown_edit import (  # noqa: E402
     call_markdown_model,
     markdown_source,
 )
-from semantic_edit import (  # noqa: E402
-    CANDIDATE_PROMPT,
-    PRO_REVIEW_PROMPT,
-    REVIEW_PROMPT,
-    SEMANTIC_PROMPT_VERSION,
-    build_semantic_source,
-)
 from build_evaluation_report import build_report  # noqa: E402
 from evaluate_semantic_gold import evaluate as evaluate_semantic_gold  # noqa: E402
 from main import _ai_removal_segments, _build_automatic_quality_gate  # noqa: E402
@@ -91,7 +82,6 @@ from transcript_document import (  # noqa: E402
 AI_LAB_PROMPT_VERSION = (
     f"{MARKDOWN_SEMANTIC_PROMPT_VERSION}+{MARKDOWN_CAPTION_PROMPT_VERSION}"
     f"+{CAPTION_SEQUENCE_REPAIR_VERSION}+{MARKDOWN_TOKEN_BINDING_VERSION}"
-    f"+compat-{SEMANTIC_PROMPT_VERSION}+{CAPTION_WINDOW_PROMPT_VERSION}"
 )
 from semantic_compiler import compile_semantic_edits  # noqa: E402
 from volc_asr import extract_wav  # noqa: E402
@@ -388,8 +378,6 @@ def evaluation_page(request: Request) -> HTMLResponse:
 @app.get("/ai-lab", response_class=HTMLResponse)
 def ai_lab_page(request: Request, job_id: str = "", item: str = "001") -> HTMLResponse:
     samples = _ai_lab_samples()
-    settings = _load_settings()
-    protocol = str(settings.get("llm_protocol") or MARKDOWN_PROTOCOL_VERSION)
     selected_job_id = job_id if any(row["job_id"] == job_id and row["item_id"] == item for row in samples) else ""
     if not selected_job_id and samples:
         selected_job_id = samples[0]["job_id"]
@@ -403,7 +391,7 @@ def ai_lab_page(request: Request, job_id: str = "", item: str = "001") -> HTMLRe
             "selected_job_id": selected_job_id,
             "selected_item_id": item,
             "prompt_version": AI_LAB_PROMPT_VERSION,
-            "ai_lab_protocol": protocol,
+            "ai_lab_protocol": MARKDOWN_PROTOCOL_VERSION,
         },
     )
 
@@ -412,7 +400,6 @@ def ai_lab_page(request: Request, job_id: str = "", item: str = "001") -> HTMLRe
 def api_ai_lab_context(job_id: str, item: str = "001") -> dict[str, Any]:
     source = _load_ai_lab_source(job_id, item)
     settings = _load_settings()
-    protocol = str(settings.get("llm_protocol") or MARKDOWN_PROTOCOL_VERSION)
     physical_request, validation_tokens = build_holistic_request(
         source["tokens"],
         layout=source["capacity"],
@@ -421,49 +408,35 @@ def api_ai_lab_context(job_id: str, item: str = "001") -> dict[str, Any]:
         height=source["height"],
     )
     request_input = build_anchored_request(physical_request, validation_tokens)
-    if protocol == MARKDOWN_PROTOCOL_VERSION:
-        semantic_prompt = SEMANTIC_MARKDOWN_PROMPT
-        caption_prompt = CAPTION_MARKDOWN_PROMPT
-        prompts = {
-            "candidate": semantic_prompt,
-            "caption": caption_prompt,
-        }
-        semantic_input = markdown_source(
-            build_markdown_lines(
-                validation_tokens,
-                prefix="M",
-                max_characters=120,
-                pause_marker_ms=SEMANTIC_PAUSE_MARKER_MS,
-                split_on_utterance=False,
-                split_on_long_pause=True,
-                pause_split_ms=SEMANTIC_LINE_SPLIT_PAUSE_MS,
-                min_characters_before_pause_break=48,
-                include_terminal_pause_marker=True,
-                capacity_slack_characters=SEMANTIC_LINE_CAPACITY_SLACK,
-            )
+    semantic_prompt = SEMANTIC_MARKDOWN_PROMPT
+    caption_prompt = CAPTION_MARKDOWN_PROMPT
+    prompts = {
+        "candidate": semantic_prompt,
+        "caption": caption_prompt,
+    }
+    semantic_input = markdown_source(
+        build_markdown_lines(
+            validation_tokens,
+            prefix="M",
+            max_characters=120,
+            pause_marker_ms=SEMANTIC_PAUSE_MARKER_MS,
+            split_on_utterance=False,
+            split_on_long_pause=True,
+            pause_split_ms=SEMANTIC_LINE_SPLIT_PAUSE_MS,
+            min_characters_before_pause_break=48,
+            include_terminal_pause_marker=True,
+            capacity_slack_characters=SEMANTIC_LINE_CAPACITY_SLACK,
         )
-    else:
-        semantic_prompt = CANDIDATE_PROMPT
-        caption_prompt = CAPTION_WINDOW_PROMPT
-        prompts = {
-            "candidate": semantic_prompt,
-            "review": REVIEW_PROMPT,
-            "pro_review": PRO_REVIEW_PROMPT,
-            "caption": caption_prompt,
-        }
-        semantic_input = build_semantic_source(
-            validation_tokens, list(settings.get("business_terms") or [])
-        )
+    )
     fast_model = str(settings.get("llm_fast_model") or "deepseek-v4-flash")
     reasoning_model = str(settings.get("llm_reasoning_model") or "deepseek-v4-pro")
     return {
         "ok": True,
         "source": source["public"],
-        "protocol": protocol,
+        "protocol": MARKDOWN_PROTOCOL_VERSION,
         "prompt": semantic_prompt,
         "prompts": prompts,
-        "execution_stages": (
-            [
+        "execution_stages": [
                 {
                     "order": 1,
                     "key": "candidate",
@@ -480,43 +453,7 @@ def api_ai_lab_context(job_id: str, item: str = "001") -> dict[str, Any]:
                     "thinking": "关闭",
                     "input": "Pro 清理后的完整原文、真实停顿、可选 B 边界编号",
                 },
-            ]
-            if protocol == MARKDOWN_PROTOCOL_VERSION
-            else [
-                {
-                    "order": 1,
-                    "key": "candidate",
-                    "label": "Flash · 候选发现",
-                    "model": fast_model,
-                    "thinking": "开启",
-                    "input": "旧版结构化语义输入",
-                },
-                {
-                    "order": 2,
-                    "key": "review",
-                    "label": "Flash · 独立复核",
-                    "model": fast_model,
-                    "thinking": "开启",
-                    "input": "旧版候选复核窗口",
-                },
-                {
-                    "order": 3,
-                    "key": "pro_review",
-                    "label": "Pro · 疑难复核",
-                    "model": reasoning_model,
-                    "thinking": "开启",
-                    "input": "旧版高风险候选",
-                },
-                {
-                    "order": 4,
-                    "key": "caption",
-                    "label": "字幕规划",
-                    "model": fast_model,
-                    "thinking": "开启",
-                    "input": "旧版字幕规划窗口",
-                },
-            ]
-        ),
+            ],
         "prompt_version": AI_LAB_PROMPT_VERSION,
         "request_input": {
             "semantic": semantic_input,
@@ -566,13 +503,9 @@ async def api_ai_lab_run(request: Request) -> dict[str, Any]:
         include_debug=True,
         fast_model=str(settings.get("llm_fast_model") or "deepseek-v4-flash"),
         reasoning_model=str(settings.get("llm_reasoning_model") or "deepseek-v4-pro"),
-        protocol=str(settings.get("llm_protocol") or MARKDOWN_PROTOCOL_VERSION),
+        protocol=MARKDOWN_PROTOCOL_VERSION,
         business_terms=list(settings.get("business_terms") or []),
         semantic_prompts={
-            "candidate": prompt,
-            "review": str(prompt_values.get("review") or REVIEW_PROMPT),
-            "pro_review": str(prompt_values.get("pro_review") or PRO_REVIEW_PROMPT),
-            "caption": str(prompt_values.get("caption") or CAPTION_WINDOW_PROMPT),
             "markdown_semantic": prompt,
             "markdown_caption": str(
                 prompt_values.get("caption") or CAPTION_MARKDOWN_PROMPT
@@ -1579,6 +1512,7 @@ def edit_page(request: Request, job_id: str, item: str = "001") -> HTMLResponse:
             "subtitle_style": style_preset.get("subtitle") or {},
             "title_style": style_preset.get("video_title") or style_preset.get("cover_title") or {},
             "review_status": review_status,
+            "review_mode": request.query_params.get("review") == "1",
         },
     )
 
@@ -1728,7 +1662,7 @@ async def api_reanalyze_subtitles(job_id: str, request: Request, item: str = "00
             height=height,
             fast_model=str(settings.get("llm_fast_model") or "deepseek-v4-flash"),
             reasoning_model=str(settings.get("llm_reasoning_model") or "deepseek-v4-pro"),
-            protocol=str(settings.get("llm_protocol") or "anchored-markdown-v2"),
+            protocol=MARKDOWN_PROTOCOL_VERSION,
             business_terms=list(settings.get("business_terms") or []),
         )
         analysis["prosody"] = prosody

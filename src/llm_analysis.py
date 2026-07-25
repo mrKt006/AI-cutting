@@ -15,14 +15,7 @@ from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import urlsplit
 
-from anchored_edit_plan import (
-    ANCHORED_EDIT_PROMPT,
-    ANCHORED_PLAN_VERSION,
-    CAPTION_ONLY_PROMPT,
-    anchored_user_content,
-    build_anchored_request,
-    normalize_anchored_plan,
-)
+from anchored_edit_plan import build_anchored_request
 from caption_planner import (
     CAPTION_SEQUENCE_BATCH_REPAIR_PROMPT,
     CAPTION_SEQUENCE_BATCH_REPAIR_VERSION,
@@ -53,7 +46,6 @@ from markdown_edit import (
     parse_caption_boundary_ids,
     parse_semantic_markdown,
 )
-from semantic_edit import SEMANTIC_EDIT_VERSION, SEMANTIC_PROMPT_VERSION, analyze_semantic_edits
 from safe_json import loads_json
 from subtitle_layout import (
     MAX_AUTO_CAPTION_CHARACTERS,
@@ -63,8 +55,8 @@ from subtitle_layout import (
 )
 
 
-PROMPT_VERSION = "2026-07-19-anchored-edit-plan-experiment-v3"
-SEMANTIC_SCHEMA_VERSION = "semantic-index-ranges-v1"
+PROMPT_VERSION = MARKDOWN_PROTOCOL_VERSION
+SEMANTIC_SCHEMA_VERSION = MARKDOWN_PROTOCOL_VERSION
 SCHEMA_VERSION = "ai-cutting-decisions-v1"
 
 DEFAULT_PROTECTED_TERMS = (
@@ -728,7 +720,7 @@ def analyze_transcript(
     business_terms: list[str] | None = None,
     audio_evidence_provider: Callable[[dict[str, Any]], dict[str, Any] | None] | None = None,
     semantic_prompts: dict[str, str] | None = None,
-    protocol: str = "semantic-json-v1",
+    protocol: str = MARKDOWN_PROTOCOL_VERSION,
 ) -> dict[str, Any]:
     effective_model = str(model or fast_model or "").strip()
     if not base_url or not effective_model or not api_key or not tokens:
@@ -739,68 +731,33 @@ def analyze_transcript(
     physical_request, validation_tokens = build_holistic_request(
         tokens, layout=layout, style=style, width=width, height=height
     )
-    if fast_model and protocol == MARKDOWN_PROTOCOL_VERSION:
-        return _analyze_anchored_markdown(
-            validation_tokens,
-            base_url=base_url,
-            api_key=api_key,
-            fast_model=fast_model,
-            reasoning_model=reasoning_model or fast_model,
-            timeout=timeout,
-            layout=layout,
-            style=style,
-            width=width,
-            height=height,
-            include_debug=include_debug,
-            semantic_prompts=semantic_prompts or {},
-            cache_dir=cache_dir,
-        )
-    if fast_model:
-        return _analyze_semantic_then_caption(
-            validation_tokens,
-            base_url=base_url,
-            api_key=api_key,
-            fast_model=fast_model,
-            reasoning_model=reasoning_model or fast_model,
-            timeout=timeout,
-            layout=layout,
-            style=style,
-            width=width,
-            height=height,
-            business_terms=business_terms or [],
-            max_attempts=max_attempts,
-            include_debug=include_debug,
-            audio_evidence_provider=audio_evidence_provider,
-            semantic_prompts=semantic_prompts or {},
-        )
-    request_input = build_anchored_request(physical_request, validation_tokens)
-    effective_prompt = (prompt_override or ANCHORED_EDIT_PROMPT).strip()
-    prompt_fingerprint = hashlib.sha256(effective_prompt.encode("utf-8")).hexdigest()[:16]
-    model = effective_model
-    cache_key = _cache_key(f"{PROMPT_VERSION}:{prompt_fingerprint}", model, request_input)
-    cached = None if prompt_override else _read_cache(cache_dir, cache_key)
-    if cached is not None:
-        return {**cached, "cached": True, "usage": _empty_usage(), "api_calls": 0, "cache_hits": 1}
-    result = _request_holistic_analysis(
-        request_input,
-        endpoint=endpoint,
-        model=model,
+    if protocol != MARKDOWN_PROTOCOL_VERSION:
+        return {
+            **_empty_analysis("legacy_protocol_read_only"),
+            "quality_status": "blocked",
+            "semantic_quality_status": "blocked",
+        }
+    if not fast_model:
+        return {
+            **_empty_analysis("flash_model_not_configured"),
+            "quality_status": "blocked",
+            "semantic_quality_status": "blocked",
+        }
+    return _analyze_anchored_markdown(
+        validation_tokens,
+        base_url=base_url,
         api_key=api_key,
+        fast_model=fast_model,
+        reasoning_model=reasoning_model or fast_model,
         timeout=timeout,
+        layout=layout,
         style=style,
         width=width,
         height=height,
-        source_tokens=validation_tokens,
-        system_prompt=effective_prompt,
-        max_attempts=max(1, min(3, int(max_attempts))),
         include_debug=include_debug,
+        semantic_prompts=semantic_prompts or {},
+        cache_dir=cache_dir,
     )
-    if result.get("status") == "ok":
-        _inject_lexical_protection(validation_tokens, result)
-        if not prompt_override:
-            _write_cache(cache_dir, cache_key, result)
-    return result
-
 
 def _request_holistic_analysis(
     request_input: dict[str, Any],

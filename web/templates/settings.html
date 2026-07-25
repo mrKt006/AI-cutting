@@ -92,6 +92,11 @@
             </div>
           </fieldset>
 
+          <details class="compat-settings">
+            <summary>
+              <strong>高级兼容设置</strong>
+              <small>语音识别凭证、旧接口与火山热词表</small>
+            </summary>
           <fieldset>
             <legend>火山引擎 API</legend>
             <div class="credential-grid">
@@ -133,12 +138,17 @@
                 <input type="text" name="volc_boosting_table_name" value="{{ settings.volc_boosting_table_name }}" placeholder="ID 留空时可填 boosting_table_name" autocomplete="off">
               </label>
             </div>
-            <label class="field field-wide">
-              <span>业务词典</span>
-              <textarea name="business_terms" rows="5" placeholder="每行一个词，例如：获客体系&#10;企业微信&#10;产品信息">{{ settings.business_terms_text }}</textarea>
-              <small class="field-note">用于保护关键名词并验证同音纠错；热词表仍需在火山控制台创建。</small>
-            </label>
             <p class="field-note">新任务默认使用标准版 2.0；接口不可用时自动回退旧接口，并在任务诊断中记录原因。热词表可以暂时不填，凭证只保存在本机。</p>
+          </fieldset>
+          </details>
+
+          <fieldset>
+            <legend>业务词典</legend>
+            <label class="field field-wide">
+              <span>产品、人名与行业词</span>
+              <textarea name="business_terms" rows="5" placeholder="每行一个词，例如：获客体系&#10;企业微信&#10;产品信息">{{ settings.business_terms_text }}</textarea>
+              <small class="field-note">帮助语音识别和 Pro 保护关键名词；可以留空。</small>
+            </label>
           </fieldset>
 
           <fieldset>
