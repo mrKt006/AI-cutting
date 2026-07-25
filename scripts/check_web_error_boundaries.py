@@ -323,14 +323,20 @@ def main() -> int:
         temporary_jobs = Path(tmp) / "jobs"
         with (
             patch("web.app.JOBS_DIR", temporary_jobs),
-            patch("web.app._runtime_status", return_value={"ffmpeg_ready": True}),
+            patch(
+                "web.app._runtime_status",
+                return_value={"ffmpeg_ready": True, "llm_ready": True},
+            ),
             patch("web.app._inspect_uploaded_video", return_value={"duration": 1.0, "width": 1080, "height": 1920, "bytes": 10}),
             patch(
                 "web.app._load_settings",
                 return_value={
                     "volc_app_id": "test-app",
                     "volc_access_token": "test-token",
-                    "llm_enabled": False,
+                    "llm_base_url": "https://example.invalid/v1",
+                    "llm_api_key": "test-key",
+                    "llm_fast_model": "deepseek-v4-flash",
+                    "llm_reasoning_model": "deepseek-v4-pro",
                 },
             ),
             patch("web.app._run_job", return_value=None),
@@ -365,11 +371,21 @@ def main() -> int:
         second_transcript = transcript_markdown.replace("内容标题测试", "第二条内容").replace("第一行\n第二行", "第二条封面").replace("我们在广西做AI获客系统。", "第二条视频逐字稿。")
         with (
             patch("web.app.JOBS_DIR", temporary_jobs),
-            patch("web.app._runtime_status", return_value={"ffmpeg_ready": True}),
+            patch(
+                "web.app._runtime_status",
+                return_value={"ffmpeg_ready": True, "llm_ready": True},
+            ),
             patch("web.app._inspect_uploaded_video", return_value={"duration": 1.0, "width": 1080, "height": 1920, "bytes": 10}),
             patch(
                 "web.app._load_settings",
-                return_value={"volc_app_id": "test-app", "volc_access_token": "test-token", "llm_enabled": False},
+                return_value={
+                    "volc_app_id": "test-app",
+                    "volc_access_token": "test-token",
+                    "llm_base_url": "https://example.invalid/v1",
+                    "llm_api_key": "test-key",
+                    "llm_fast_model": "deepseek-v4-flash",
+                    "llm_reasoning_model": "deepseek-v4-pro",
+                },
             ),
             patch("web.app._run_job", return_value=None),
         ):

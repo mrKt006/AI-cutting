@@ -32,6 +32,7 @@ from llm_analysis import (  # noqa: E402
     _lexical_protected_breaks,
     analyze_transcript,
     apply_high_confidence_corrections,
+    plan_verified_captions,
 )
 from caption_planner import (  # noqa: E402
     CAPTION_SEQUENCE_BATCH_REPAIR_VERSION,
@@ -974,6 +975,47 @@ def check_closed_de_word_is_not_rejected_by_deterministic_guard() -> None:
     assert result["validation"]["local_boundary_repairs"] == 0, result
 
 
+def check_caption_only_reflow_never_calls_semantic_model() -> None:
+    tokens = _tokens(["你的", "工厂", "你的", "服务", "告诉", "AI"])
+    style = _analysis_style()
+    layout = build_layout_capacity(style, 1920, 1080)
+    with (
+        patch(
+            "llm_analysis.call_markdown_model",
+            return_value=("B2", _trace("字幕断句", "B2")),
+        ) as mocked,
+        patch(
+            "llm_analysis.detect_caption_sequence_risks",
+            return_value={"actionable_issues": []},
+        ),
+    ):
+        result = plan_verified_captions(
+            tokens,
+            base_url="https://example.invalid/v1",
+            api_key="test-key",
+            fast_model="deepseek-v4-flash",
+            timeout=1,
+            layout=layout,
+            style=style,
+            width=1920,
+            height=1080,
+            include_debug=True,
+        )
+    assert result["status"] == "ok", result
+    assert mocked.call_count == 1, mocked.call_count
+    assert mocked.call_args.kwargs["stage"] == "字幕断句"
+    assert result["semantic_decisions"]["api_calls"] == 0, result
+    assert result["corrections"] == [], result
+    assert result["delete_ranges"] == [], result
+    assert [row["display_text"] for row in result["captions"]] == [
+        "你的工厂",
+        "你的服务告诉AI",
+    ], result
+    assert [
+        row["stage"] for row in result["debug_request"]["stages"]
+    ] == ["Flash · 最终字幕断句"], result
+
+
 def main() -> int:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8", errors="backslashreplace")
@@ -997,6 +1039,7 @@ def main() -> int:
     check_dangling_caption_boundary_is_repaired_globally()
     check_dependent_caption_head_is_rejected_with_nearby_vetoes()
     check_closed_de_word_is_not_rejected_by_deterministic_guard()
+    check_caption_only_reflow_never_calls_semantic_model()
     print("Anchored Markdown edit checks passed.")
     return 0
 

@@ -29,6 +29,7 @@ from markdown_edit import (
     MARKDOWN_SEMANTIC_PROMPT_VERSION,
     MARKDOWN_TOKEN_BINDING_VERSION,
 )
+from semantic_compiler import compile_semantic_edits
 from semantic_edit import SEMANTIC_PROMPT_VERSION
 from make_subtitle import TimingSegment, make_cues_from_segmented_timings, write_ass, write_srt
 from render_video import burn_subtitles
@@ -857,6 +858,15 @@ def _ai_removal_segments(
     segments: list[TimingSegment], analysis: dict, mode: str
 ) -> tuple[list[Segment], set[str]]:
     tokens = flatten_segment_tokens(segments)
+    compiled_runs, removed_ids = compile_semantic_edits(tokens, analysis, mode)
+    return [
+        Segment(float(item["start"]), float(item["end"]))
+        for item in compiled_runs
+    ], removed_ids
+
+    # Legacy implementation kept temporarily for historical test comparison.
+    # It is unreachable; stage-two cleanup removes it after compatibility tests
+    # have been reduced to read-only fixtures.
     token_index = {str(token.get("id")): index for index, token in enumerate(tokens)}
     policies = {
         "conservative": ({"stutter", "false_start", "exact_repeat"}, 0.9),

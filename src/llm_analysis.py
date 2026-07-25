@@ -1082,6 +1082,52 @@ def _without_caption_boundary_ids(source: str, boundary_ids: set[str]) -> str:
     return result
 
 
+def plan_verified_captions(
+    tokens: list[dict[str, Any]],
+    *,
+    base_url: str,
+    api_key: str,
+    fast_model: str,
+    timeout: float = 60.0,
+    cache_dir: str | Path | None = None,
+    layout: dict[str, Any] | None = None,
+    style: dict[str, Any] | None = None,
+    width: int | None = None,
+    height: int | None = None,
+    prompt_override: str | None = None,
+    include_debug: bool = False,
+) -> dict[str, Any]:
+    """Plan captions for an already verified transcript without semantic editing.
+
+    The input text and token identities are treated as final.  This is the only
+    entry point used by editor reflow, so a reflow can never invoke Pro, change a
+    correction, or create a new deletion.
+    """
+    if not base_url or not fast_model or not api_key or not tokens:
+        return _empty_analysis("not_configured")
+    _, validation_tokens = build_holistic_request(
+        tokens, layout=layout, style=style, width=width, height=height
+    )
+    return _analyze_anchored_markdown(
+        validation_tokens,
+        base_url=base_url,
+        api_key=api_key,
+        fast_model=fast_model,
+        reasoning_model=fast_model,
+        timeout=timeout,
+        layout=layout,
+        style=style,
+        width=width,
+        height=height,
+        include_debug=include_debug,
+        semantic_prompts={
+            "markdown_caption": prompt_override or CAPTION_MARKDOWN_PROMPT,
+        },
+        cache_dir=cache_dir,
+        caption_only=True,
+    )
+
+
 def _has_dependent_caption_head(text: str) -> bool:
     stripped = text.strip()
     if not stripped or stripped[0] not in {"的", "地", "得"}:
@@ -1386,6 +1432,7 @@ def _analyze_anchored_markdown(
     include_debug: bool,
     semantic_prompts: dict[str, str],
     cache_dir: str | Path | None,
+    caption_only: bool = False,
 ) -> dict[str, Any]:
     started = time.perf_counter()
     semantic_trace: dict[str, Any] = {}
@@ -1416,8 +1463,29 @@ def _analyze_anchored_markdown(
             reasoning_model or fast_model,
             {"system_prompt": semantic_prompt, "source_text": semantic_source},
         )
-        cached_semantic = _read_cache(cache_dir, semantic_cache_key)
-        if cached_semantic is not None:
+        cached_semantic = (
+            {"caption_only": True}
+            if caption_only
+            else _read_cache(cache_dir, semantic_cache_key)
+        )
+        if caption_only:
+            semantic_raw = markdown_source(semantic_lines)
+            semantic_markup = parse_semantic_markdown(
+                semantic_raw, semantic_lines, tokens
+            )
+            semantic_trace = {
+                "stage": "已验证文稿",
+                "model": "",
+                "latency_ms": 0,
+                "usage": _empty_usage(),
+                "raw_response": semantic_raw,
+                "finish_reason": "caption_only",
+                "attempt_count": 0,
+                "request_attempts": [],
+                "empty_response_retries": 0,
+                "cache_hit": False,
+            }
+        elif cached_semantic is not None:
             semantic_raw = str(cached_semantic.get("raw_response") or "")
             # Parsed operations contain task-local token IDs. The same spoken
             # text can receive different utterance IDs on another ASR run, so
@@ -1989,7 +2057,7 @@ def _analyze_anchored_markdown(
             ),
             "latency_ms": int(semantic_trace.get("latency_ms") or 0),
             "models": {
-                "semantic_markdown": reasoning_model or fast_model,
+                "semantic_markdown": "" if caption_only else reasoning_model or fast_model,
                 "caption_markdown": fast_model or reasoning_model,
             },
         }
@@ -2088,15 +2156,21 @@ def _analyze_anchored_markdown(
                 {
                     "protocol": MARKDOWN_PROTOCOL_VERSION,
                     "stages": [
+                        *(
+                            []
+                            if caption_only
+                            else [
+                                {
+                                    "order": 1,
+                                    "stage": "Pro · 语义编辑",
+                                    "model": reasoning_model or fast_model,
+                                    "thinking": "enabled",
+                                    "user_message": semantic_source,
+                                }
+                            ]
+                        ),
                         {
-                            "order": 1,
-                            "stage": "Pro · 语义编辑",
-                            "model": reasoning_model or fast_model,
-                            "thinking": "enabled",
-                            "user_message": semantic_source,
-                        },
-                        {
-                            "order": 2,
+                            "order": 1 if caption_only else 2,
                             "stage": "Flash · 最终字幕断句",
                             "model": fast_model or reasoning_model,
                             "thinking": "disabled",

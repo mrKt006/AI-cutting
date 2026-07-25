@@ -55,6 +55,7 @@ from llm_analysis import (  # noqa: E402
     analyze_transcript,
     apply_high_confidence_corrections,
     build_holistic_request,
+    plan_verified_captions,
 )
 from markdown_edit import (  # noqa: E402
     CAPTION_MARKDOWN_PROMPT,
@@ -67,6 +68,7 @@ from markdown_edit import (  # noqa: E402
     SEMANTIC_PAUSE_MARKER_MS,
     SEMANTIC_MARKDOWN_PROMPT,
     build_markdown_lines,
+    call_markdown_model,
     markdown_source,
 )
 from semantic_edit import (  # noqa: E402
@@ -91,6 +93,7 @@ AI_LAB_PROMPT_VERSION = (
     f"+{CAPTION_SEQUENCE_REPAIR_VERSION}+{MARKDOWN_TOKEN_BINDING_VERSION}"
     f"+compat-{SEMANTIC_PROMPT_VERSION}+{CAPTION_WINDOW_PROMPT_VERSION}"
 )
+from semantic_compiler import compile_semantic_edits  # noqa: E402
 from volc_asr import extract_wav  # noqa: E402
 
 
@@ -762,13 +765,9 @@ async def save_settings(
     volc_boosting_table_name: str = Form(""),
     business_terms: str = Form(""),
     subtitle_delay: float = Form(-0.12),
-    detect_disfluency: str | None = Form(None),
-    llm_enabled: str | None = Form(None),
     llm_base_url: str = Form(""),
-    llm_model: str = Form(""),
     llm_fast_model: str = Form(""),
     llm_reasoning_model: str = Form(""),
-    llm_protocol: str = Form("anchored-markdown-v2"),
     llm_api_key: str = Form(""),
 ) -> RedirectResponse:
     existing = _load_settings()
@@ -786,17 +785,9 @@ async def save_settings(
             "volc_boosting_table_name": volc_boosting_table_name.strip(),
             "business_terms": _normalize_business_terms(business_terms),
             "subtitle_delay": subtitle_delay,
-            "detect_disfluency": bool(detect_disfluency),
-            "llm_enabled": bool(llm_enabled),
             "llm_base_url": llm_base_url.strip(),
-            "llm_model": llm_model.strip(),
-            "llm_fast_model": llm_fast_model.strip() or llm_model.strip() or "deepseek-v4-flash",
+            "llm_fast_model": llm_fast_model.strip() or "deepseek-v4-flash",
             "llm_reasoning_model": llm_reasoning_model.strip() or "deepseek-v4-pro",
-            "llm_protocol": (
-                llm_protocol
-                if llm_protocol in {"anchored-markdown-v2", "semantic-json-v1"}
-                else "anchored-markdown-v2"
-            ),
             "llm_api_key": llm_key,
         }
     )
@@ -806,17 +797,59 @@ async def save_settings(
 @app.post("/api/settings/test-llm")
 async def api_test_llm() -> dict[str, Any]:
     settings = _load_settings()
-    result = await asyncio.to_thread(
-        analyze_transcript,
-        [{"id": "test-1", "text": "测试"}],
-        base_url=str(settings.get("llm_base_url") or ""),
-        model=str(settings.get("llm_fast_model") or settings.get("llm_model") or ""),
-        api_key=str(settings.get("llm_api_key") or ""),
-        timeout=20.0,
+    base_url = str(settings.get("llm_base_url") or "")
+    api_key = str(settings.get("llm_api_key") or "")
+    if not base_url or not api_key:
+        raise HTTPException(status_code=400, detail="请先保存 DeepSeek 地址和 API Key")
+
+    async def probe(stage: str, model: str) -> dict[str, Any]:
+        started = time.perf_counter()
+        try:
+            raw, _ = await asyncio.to_thread(
+                call_markdown_model,
+                base_url,
+                api_key=api_key,
+                model=model,
+                system_prompt="这是连接测试。只返回 OK，不要解释。",
+                source_text="OK",
+                timeout=20.0,
+                reasoning_effort="disabled",
+                stage=stage,
+                empty_retries=0,
+            )
+            if not raw.strip():
+                raise ValueError("模型返回空内容")
+            return {
+                "model": model,
+                "status": "ok",
+                "latency_ms": round((time.perf_counter() - started) * 1000),
+                "error": "",
+            }
+        except Exception as exc:
+            return {
+                "model": model,
+                "status": "failed",
+                "latency_ms": round((time.perf_counter() - started) * 1000),
+                "error": _safe_llm_test_error(exc),
+            }
+
+    pro_model = str(settings.get("llm_reasoning_model") or "deepseek-v4-pro")
+    flash_model = str(settings.get("llm_fast_model") or "deepseek-v4-flash")
+    pro, flash = await asyncio.gather(
+        probe("Pro 连接测试", pro_model),
+        probe("Flash 连接测试", flash_model),
     )
-    if result.get("status") != "ok":
-        raise HTTPException(status_code=400, detail="模型连接失败，请检查 Base URL、Model 和 API Key")
-    return {"ok": True, "message": "模型连接正常"}
+    ok = pro["status"] == "ok" and flash["status"] == "ok"
+    return {
+        "ok": ok,
+        "pro": pro,
+        "flash": flash,
+        "message": (
+            "Pro 与 Flash 均连接正常"
+            if ok
+            else "连接测试未全部通过，请查看具体模型"
+        ),
+    }
 
 
 @app.get("/style-presets", response_class=HTMLResponse)
@@ -1107,6 +1140,11 @@ async def create_job(
     if not runtime["ffmpeg_ready"]:
         detail = runtime.get("ffmpeg_error") or "本机未检测到 FFmpeg / FFprobe"
         raise HTTPException(status_code=400, detail=f"视频运行环境不可用：{detail}")
+    if not runtime["llm_ready"]:
+        raise HTTPException(
+            status_code=400,
+            detail="请先在设置页完整配置 DeepSeek 地址、Pro 模型、Flash 模型和 API Key",
+        )
     has_env_creds = bool(
         os.environ.get("VOLC_API_KEY")
         or (os.environ.get("VOLC_APP_ID") and os.environ.get("VOLC_ACCESS_TOKEN"))
@@ -1260,13 +1298,13 @@ async def create_job(
         "style_preset_id": style_preset["id"],
         "style_preset_name": style_preset["name"],
         "subtitle_delay": float(settings.get("subtitle_delay", -0.12)),
-        "detect_disfluency": bool(settings.get("detect_disfluency", False)),
-        "llm_enabled": bool(settings.get("llm_enabled", False)),
+        "detect_disfluency": False,
+        "llm_enabled": True,
         "llm_base_url": str(settings.get("llm_base_url") or ""),
-        "llm_model": str(settings.get("llm_model") or ""),
+        "llm_model": str(settings.get("llm_fast_model") or "deepseek-v4-flash"),
         "llm_fast_model": str(settings.get("llm_fast_model") or "deepseek-v4-flash"),
         "llm_reasoning_model": str(settings.get("llm_reasoning_model") or "deepseek-v4-pro"),
-        "llm_protocol": str(settings.get("llm_protocol") or "anchored-markdown-v2"),
+        "llm_protocol": MARKDOWN_PROTOCOL_VERSION,
         "volc_asr_mode": str(settings.get("volc_asr_mode") or "bigmodel_standard"),
         "volc_resource_id": str(settings.get("volc_resource_id") or ""),
         "volc_boosting_table_id": str(settings.get("volc_boosting_table_id") or ""),
@@ -1706,18 +1744,19 @@ async def api_reanalyze_subtitles(job_id: str, request: Request, item: str = "00
             project["analysis"] = analysis
             _write_edit_project(job_dir, project)
             return {"ok": False, "preserved": False, "analysis": analysis}
-        apply_high_confidence_corrections(tokens, analysis)
-        repeat_ids = {
-            str(token_id)
-            for candidate in analysis.get("repeat_candidates", [])
-            for token_id in candidate.get("token_ids", [])
-        }
-        for sentence in project.get("sentences", []):
-            sentence["text"] = "".join(str(token.get("text") or "") for token in sentence.get("tokens", [])).strip()
-            sentence["review_flags"] = ["repeat_candidate"] if any(str(token.get("id")) in repeat_ids for token in sentence.get("tokens", [])) else []
+        execution = _compile_analysis_into_project(
+            project,
+            analysis,
+            str((_read_job(job_id).get("params") or {}).get("auto_edit_mode") or "standard"),
+        )
         project["analysis"] = analysis
         _write_edit_project(job_dir, project)
-        return {"ok": True, "analysis": analysis, "project": project}
+        return {
+            "ok": True,
+            "analysis": analysis,
+            "project": project,
+            **execution,
+        }
     except HTTPException:
         raise
     except Exception as exc:
@@ -1739,32 +1778,44 @@ async def api_reflow_subtitles(job_id: str, request: Request, item: str = "001")
         preset = get_style_preset(project.get("style_preset_id") or "default-white", STYLE_PRESETS_PATH)
         settings = _load_settings()
         subtitle_style = preset.get("subtitle") or {}
-        if not any(sentence.get("edited") or sentence.get("timing_pending") for sentence in project.get("sentences", [])):
-            tokens = [token for sentence in project.get("sentences", []) for token in sentence.get("tokens", [])]
-            prosody = await asyncio.to_thread(_attach_project_prosody, job_dir, project, tokens, source)
-            capacity = build_layout_capacity(subtitle_style, width, height)
-            analysis = await asyncio.to_thread(
-                analyze_transcript,
-                tokens,
-                base_url=str(settings.get("llm_base_url") or ""),
-                model=str(settings.get("llm_fast_model") or "deepseek-v4-flash"),
-                api_key=str(settings.get("llm_api_key") or ""),
-                timeout=float(settings.get("llm_timeout") or 120.0),
-                cache_dir=LLM_CACHE_DIR,
-                layout=capacity,
-                style=subtitle_style,
-                width=width,
-                height=height,
-                fast_model=str(settings.get("llm_fast_model") or "deepseek-v4-flash"),
-                reasoning_model=str(settings.get("llm_reasoning_model") or "deepseek-v4-pro"),
-                protocol=str(settings.get("llm_protocol") or "anchored-markdown-v2"),
-                business_terms=list(settings.get("business_terms") or []),
+        tokens = [
+            token
+            for sentence in project.get("sentences", [])
+            if (
+                isinstance(sentence, dict)
+                and not sentence.get("remove_video")
+                and not sentence.get("gap")
+                and sentence.get("enabled", True)
             )
-            analysis["prosody"] = prosody
-            if analysis.get("status") != "ok":
-                raise HTTPException(status_code=422, detail=f"完整文案断句失败：{analysis.get('reason') or 'unknown'}")
-            apply_high_confidence_corrections(tokens, analysis)
-            project["analysis"] = analysis
+            for token in sentence.get("tokens", [])
+        ]
+        if not tokens:
+            raise HTTPException(status_code=422, detail="当前文稿没有可重新断句的字幕 token")
+        prosody = await asyncio.to_thread(
+            _attach_project_prosody, job_dir, project, tokens, source
+        )
+        capacity = build_layout_capacity(subtitle_style, width, height)
+        caption_plan = await asyncio.to_thread(
+            plan_verified_captions,
+            tokens,
+            base_url=str(settings.get("llm_base_url") or ""),
+            api_key=str(settings.get("llm_api_key") or ""),
+            fast_model=str(settings.get("llm_fast_model") or "deepseek-v4-flash"),
+            timeout=float(settings.get("llm_timeout") or 120.0),
+            cache_dir=LLM_CACHE_DIR,
+            layout=capacity,
+            style=subtitle_style,
+            width=width,
+            height=height,
+        )
+        if caption_plan.get("status") != "ok":
+            raise HTTPException(
+                status_code=422,
+                detail=f"Flash 字幕断句失败：{caption_plan.get('reason') or 'unknown'}",
+            )
+        project["analysis"] = _merge_caption_plan(
+            project.get("analysis"), caption_plan, prosody
+        )
         project["sentences"] = await asyncio.to_thread(
             _reflow_project_sentences,
             project,
@@ -1780,6 +1831,243 @@ async def api_reflow_subtitles(job_id: str, request: Request, item: str = "001")
     except Exception as exc:
         _write_web_traceback(job_dir, "reflow-subtitles", exc)
         raise HTTPException(status_code=500, detail="按预设重新断句失败，诊断信息已写入任务目录") from exc
+
+
+def _merge_caption_plan(
+    previous: Any,
+    caption_plan: dict[str, Any],
+    prosody: dict[str, Any],
+) -> dict[str, Any]:
+    """Replace layout fields while preserving verified semantic decisions."""
+    analysis = dict(previous) if isinstance(previous, dict) else {}
+    previous_validation = (
+        dict(analysis.get("validation"))
+        if isinstance(analysis.get("validation"), dict)
+        else {}
+    )
+    caption_validation = (
+        dict(caption_plan.get("validation"))
+        if isinstance(caption_plan.get("validation"), dict)
+        else {}
+    )
+    for key in (
+        "captions",
+        "final_sentences",
+        "semantic_breaks",
+        "layout_decision",
+        "sequence_audits",
+        "sequence_repairs",
+        "raw_markdown",
+    ):
+        if key in caption_plan:
+            analysis[key] = caption_plan[key]
+    analysis["status"] = "ok"
+    analysis["pipeline_version"] = MARKDOWN_PROTOCOL_VERSION
+    analysis["validation"] = {**previous_validation, **caption_validation}
+    analysis["prosody"] = prosody
+    models = dict(analysis.get("models") or {})
+    models["caption_markdown"] = str(
+        (caption_plan.get("models") or {}).get("caption_markdown")
+        or caption_plan.get("model")
+        or ""
+    )
+    analysis["models"] = models
+    analysis["caption_reflow"] = {
+        "model": models["caption_markdown"],
+        "api_calls": int(caption_plan.get("api_calls") or 0),
+        "latency_ms": int(caption_plan.get("latency_ms") or 0),
+        "semantic_api_calls": 0,
+        "preserved_corrections": len(analysis.get("corrections") or []),
+        "preserved_deletions": len(
+            analysis.get("applied_delete_ranges")
+            or analysis.get("verified_deletions")
+            or []
+        ),
+    }
+    return analysis
+
+
+def _compile_analysis_into_project(
+    project: dict[str, Any],
+    analysis: dict[str, Any],
+    mode: str,
+) -> dict[str, Any]:
+    """Execute the same semantic cut plan used by the background renderer."""
+    ordered_tokens: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
+    for sentence in sorted(
+        project.get("sentences", []),
+        key=lambda item: (
+            float(item.get("start") or 0),
+            float(item.get("timeline_order") or 0),
+        ),
+    ):
+        if not isinstance(sentence, dict) or sentence.get("gap"):
+            continue
+        for token in sentence.get("tokens", []):
+            token_id = str(token.get("id") or "")
+            if not token_id or token_id in seen_ids:
+                continue
+            seen_ids.add(token_id)
+            ordered_tokens.append(token)
+    if not ordered_tokens:
+        raise ValueError("当前精修项目没有可编译的字幕 token")
+
+    compiled_cuts, removed_ids = compile_semantic_edits(
+        ordered_tokens, analysis, mode
+    )
+    apply_high_confidence_corrections(ordered_tokens, analysis)
+    token_by_id = {
+        str(token.get("id") or ""): token for token in ordered_tokens
+    }
+    duration = max(
+        float(project.get("duration") or 0),
+        max((float(token.get("end") or 0) for token in ordered_tokens), default=0),
+    )
+    cuts = sorted(
+        (
+            {
+                **row,
+                "start": max(0.0, min(duration, float(row.get("start") or 0))),
+                "end": max(0.0, min(duration, float(row.get("end") or 0))),
+            }
+            for row in compiled_cuts
+        ),
+        key=lambda row: (row["start"], row["end"]),
+    )
+
+    captions: list[dict[str, Any]] = []
+    for row in analysis.get("captions", []):
+        if not isinstance(row, dict):
+            continue
+        caption_tokens = [
+            token_by_id[str(token_id)]
+            for token_id in row.get("token_ids", [])
+            if str(token_id) in token_by_id and str(token_id) not in removed_ids
+        ]
+        if caption_tokens:
+            captions.append({"source": row, "tokens": caption_tokens})
+    retained_ids = {
+        str(token.get("id") or "")
+        for row in captions
+        for token in row["tokens"]
+    }
+    expected_retained = {
+        str(token.get("id") or "")
+        for token in ordered_tokens
+        if str(token.get("id") or "") not in removed_ids
+        and str(token.get("text") or "")
+    }
+    if retained_ids != expected_retained:
+        missing = sorted(expected_retained - retained_ids)[:10]
+        extra = sorted(retained_ids - expected_retained)[:10]
+        raise ValueError(
+            f"字幕重建没有精确覆盖保留 token：缺失={missing}，额外={extra}"
+        )
+
+    rebuilt: list[dict[str, Any]] = []
+    for index, caption in enumerate(captions):
+        caption_tokens = caption["tokens"]
+        speech_start = float(caption_tokens[0].get("start") or 0)
+        speech_end = float(caption_tokens[-1].get("end") or speech_start)
+        base_start = (
+            0.0
+            if index == 0
+            else float(caption_tokens[0].get("start") or speech_start)
+        )
+        base_end = (
+            duration
+            if index + 1 >= len(captions)
+            else float(captions[index + 1]["tokens"][0].get("start") or speech_end)
+        )
+        previous_cuts = [cut for cut in cuts if cut["end"] <= speech_start]
+        following_cuts = [
+            cut
+            for cut in cuts
+            if cut["start"] >= speech_end and cut["start"] <= base_end
+        ]
+        clip_start = max(
+            base_start,
+            previous_cuts[-1]["end"] if previous_cuts else base_start,
+        )
+        clip_end = min(
+            base_end,
+            following_cuts[0]["start"] if following_cuts else base_end,
+        )
+        text = "".join(str(token.get("text") or "") for token in caption_tokens)
+        original_text = "".join(
+            str(token.get("original_text") or token.get("text") or "")
+            for token in caption_tokens
+        )
+        rebuilt.append(
+            {
+                "id": f"ai-{index + 1:04d}",
+                "start": round(speech_start, 3),
+                "end": round(speech_end, 3),
+                "clip_start": round(max(0.0, clip_start), 3),
+                "clip_end": round(max(clip_start + 0.04, clip_end), 3),
+                "timeline_order": 0,
+                "original_text": original_text,
+                "text": text,
+                "enabled": True,
+                "remove_video": False,
+                "gap": False,
+                "synthetic_gap": False,
+                "edited": False,
+                "tokens": caption_tokens,
+                "timing_pending": False,
+                "review_flags": [],
+                "layout_source": "ai_final",
+                "layout_reason": "Flash 根据已验证文稿、停顿、韵律和字幕容量返回",
+                "style_override": {},
+            }
+        )
+
+    for index, cut in enumerate(cuts, start=1):
+        cut_tokens = [
+            token
+            for token in ordered_tokens
+            if str(token.get("id") or "") in set(cut.get("token_ids") or [])
+        ]
+        rebuilt.append(
+            {
+                "id": f"ai-cut-{index:04d}",
+                "start": round(cut["start"], 3),
+                "end": round(cut["end"], 3),
+                "clip_start": round(cut["start"], 3),
+                "clip_end": round(cut["end"], 3),
+                "timeline_order": 0,
+                "original_text": str(cut.get("source_text") or ""),
+                "text": str(cut.get("source_text") or ""),
+                "enabled": False,
+                "remove_video": True,
+                "gap": False,
+                "synthetic_gap": False,
+                "edited": False,
+                "tokens": cut_tokens,
+                "timing_pending": False,
+                "review_flags": ["ai_deleted"],
+                "layout_source": "ai_delete",
+                "layout_reason": "Pro 语义删除，经统一编译器精确映射到视频",
+                "style_override": {},
+            }
+        )
+    rebuilt.sort(
+        key=lambda row: (
+            float(row.get("clip_start") or row.get("start") or 0),
+            0 if row.get("remove_video") else 1,
+        )
+    )
+    for order, row in enumerate(rebuilt, start=1):
+        row["timeline_order"] = order
+    project["sentences"] = rebuilt
+    return {
+        "correction_count": len(analysis.get("corrections") or []),
+        "deletion_count": len(cuts),
+        "deletion_duration": round(
+            sum(max(0.0, cut["end"] - cut["start"]) for cut in cuts), 3
+        ),
+    }
 
 
 @app.post("/api/jobs/{job_id}/cover-preview")
@@ -2872,12 +3160,11 @@ def _reflow_project_sentences(
     layout_chunks: list[dict[str, Any]] = []
     analysis = project.get("analysis", {}) if isinstance(project.get("analysis"), dict) else {}
     holistic_enabled = bool(
-        str(analysis.get("pipeline_version") or "").startswith("holistic-")
-        and analysis.get("captions")
-        and not any(
-            sentence.get("edited") or sentence.get("timing_pending") or sentence.get("remove_video") or sentence.get("gap")
-            for sentence in project.get("sentences", [])
+        (
+            str(analysis.get("pipeline_version") or "") == MARKDOWN_PROTOCOL_VERSION
+            or str(analysis.get("pipeline_version") or "").startswith("holistic-")
         )
+        and analysis.get("captions")
     )
 
     def flush() -> None:
@@ -4663,9 +4950,9 @@ def _runtime_status(settings: dict[str, Any] | None = None) -> dict[str, Any]:
         or (settings.get("volc_app_id") and settings.get("volc_access_token"))
     )
     llm_ready = bool(
-        settings.get("llm_enabled")
-        and settings.get("llm_base_url")
-        and (settings.get("llm_fast_model") or settings.get("llm_model") or "deepseek-v4-flash")
+        settings.get("llm_base_url")
+        and settings.get("llm_fast_model")
+        and settings.get("llm_reasoning_model")
         and settings.get("llm_api_key")
     )
     return {
@@ -4717,15 +5004,25 @@ def _public_settings(settings: dict[str, Any]) -> dict[str, Any]:
         "has_volc_access_token": bool(token),
         "has_volc_api_key": bool(api_key),
         "subtitle_delay": settings.get("subtitle_delay", -0.12),
-        "detect_disfluency": bool(settings.get("detect_disfluency", False)),
-        "llm_enabled": bool(settings.get("llm_enabled", False)),
         "llm_base_url": settings.get("llm_base_url", ""),
-        "llm_model": settings.get("llm_model", ""),
         "llm_fast_model": settings.get("llm_fast_model") or "deepseek-v4-flash",
         "llm_reasoning_model": settings.get("llm_reasoning_model", "deepseek-v4-pro"),
-        "llm_protocol": settings.get("llm_protocol", "anchored-markdown-v2"),
         "has_llm_api_key": bool(llm_key),
     }
+
+
+def _safe_llm_test_error(exc: Exception) -> str:
+    message = str(exc or "").strip()
+    lowered = message.casefold()
+    if "401" in message or "403" in message or "unauthorized" in lowered:
+        return "认证失败，请检查 API Key"
+    if "404" in message or "model" in lowered and "not" in lowered:
+        return "模型名称不可用"
+    if "timeout" in lowered or "timed out" in lowered:
+        return "请求超时"
+    if "url" in lowered or "connect" in lowered or "connection" in lowered:
+        return "无法连接 DeepSeek 地址"
+    return f"{exc.__class__.__name__}: {message[:120]}" if message else exc.__class__.__name__
 
 
 def _normalize_business_terms(value: str | list[str]) -> list[str]:

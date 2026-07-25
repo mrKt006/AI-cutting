@@ -65,18 +65,10 @@
 
           <fieldset>
             <legend>字幕语义分析</legend>
-            <label class="check block-check">
-              <input type="checkbox" name="llm_enabled" value="1" {{ 'checked' if settings.llm_enabled else '' }}>
-              <span>新任务自动分析错字、语义切点和重复内容</span>
-            </label>
             <div class="credential-grid">
               <label class="field">
                 <span>模型接口地址</span>
                 <input type="url" name="llm_base_url" value="{{ settings.llm_base_url }}" placeholder="https://api.example.com/v1" autocomplete="off">
-              </label>
-              <label class="field">
-                <span>兼容模型名称</span>
-                <input type="text" name="llm_model" value="{{ settings.llm_model }}" placeholder="旧任务兼容，可留空" autocomplete="off">
               </label>
               <label class="field">
                 <span>字幕断句模型</span>
@@ -87,14 +79,6 @@
                 <span>语义编辑模型</span>
                 <input type="text" name="llm_reasoning_model" value="{{ settings.llm_reasoning_model }}" placeholder="deepseek-v4-pro" autocomplete="off">
                 <small class="field-note">Pro 阅读全文，直接决定纠错与删除；程序不改写其语义决定。</small>
-              </label>
-              <label class="field">
-                <span>AI 文案协议</span>
-                <select name="llm_protocol">
-                  <option value="anchored-markdown-v2" {{ 'selected' if settings.llm_protocol == 'anchored-markdown-v2' else '' }}>带锚点文案执行（当前）</option>
-                  <option value="semantic-json-v1" {{ 'selected' if settings.llm_protocol == 'semantic-json-v1' else '' }}>旧版结构化决策</option>
-                </select>
-                <small class="field-note">模型直接标记自然文案；程序只校验格式、索引、覆盖、宽度并映射时间轴。</small>
               </label>
               <label class="field">
                 <span>API 密钥</span>
@@ -165,10 +149,6 @@
                 <input type="number" name="subtitle_delay" step="0.01" value="{{ settings.subtitle_delay }}">
                 <small class="field-note">负数表示字幕提前出现；默认 -0.12 秒用于补偿语音识别时间戳的感知滞后。</small>
               </label>
-              <label class="check block-check">
-                <input type="checkbox" name="detect_disfluency" value="1" {{ 'checked' if settings.detect_disfluency else '' }}>
-                <span>检测卡壳、重复和结巴片段</span>
-              </label>
             </div>
           </fieldset>
 
@@ -197,7 +177,16 @@
         const response = await fetch("/api/settings/test-llm", {method: "POST"});
         const data = await response.json();
         if (!response.ok) throw new Error(data.detail || "连接失败");
-        testLlmStatus.textContent = data.message || "连接正常";
+        const describe = (label, result) => {
+          if (!result) return `${label}：未测试`;
+          return result.status === "ok"
+            ? `${label}：正常（${result.model}，${result.latency_ms}ms）`
+            : `${label}：失败（${result.model}，${result.error || "未知错误"}）`;
+        };
+        testLlmStatus.textContent = [
+          describe("Pro", data.pro),
+          describe("Flash", data.flash),
+        ].join("；");
       } catch (error) {
         testLlmStatus.textContent = error.message || "连接失败";
       } finally {
