@@ -32,6 +32,7 @@ from cut_silence import Segment, cut_video  # noqa: E402
 from ffmpeg_utils import ffmpeg_filter_path, media_duration, probe_media, run as ffmpeg_run, video_size  # noqa: E402
 from make_cover import make_cover  # noqa: E402
 from make_subtitle import SubtitleCue, TimingSegment  # noqa: E402
+from prosody import extract_prosody_boundaries  # noqa: E402
 from render_video import burn_subtitles  # noqa: E402
 from safe_json import read_json_file, write_json_file  # noqa: E402
 from style_presets import (  # noqa: E402
@@ -44,7 +45,11 @@ from style_presets import (  # noqa: E402
 )
 from subtitle_layout import build_layout_capacity, analysis_break_sets, segment_tokens, text_overflows, tokens_from_text, wrap_title_text  # noqa: E402
 from anchored_edit_plan import ANCHORED_EDIT_PROMPT, build_anchored_request  # noqa: E402
-from caption_planner import CAPTION_WINDOW_PROMPT, CAPTION_WINDOW_PROMPT_VERSION  # noqa: E402
+from caption_planner import (  # noqa: E402
+    CAPTION_SEQUENCE_REPAIR_VERSION,
+    CAPTION_WINDOW_PROMPT,
+    CAPTION_WINDOW_PROMPT_VERSION,
+)
 from llm_analysis import (  # noqa: E402
     PROMPT_VERSION,
     analyze_transcript,
@@ -56,6 +61,10 @@ from markdown_edit import (  # noqa: E402
     MARKDOWN_CAPTION_PROMPT_VERSION,
     MARKDOWN_PROTOCOL_VERSION,
     MARKDOWN_SEMANTIC_PROMPT_VERSION,
+    MARKDOWN_TOKEN_BINDING_VERSION,
+    SEMANTIC_LINE_CAPACITY_SLACK,
+    SEMANTIC_LINE_SPLIT_PAUSE_MS,
+    SEMANTIC_PAUSE_MARKER_MS,
     SEMANTIC_MARKDOWN_PROMPT,
     build_markdown_lines,
     markdown_source,
@@ -79,8 +88,10 @@ from transcript_document import (  # noqa: E402
 
 AI_LAB_PROMPT_VERSION = (
     f"{MARKDOWN_SEMANTIC_PROMPT_VERSION}+{MARKDOWN_CAPTION_PROMPT_VERSION}"
+    f"+{CAPTION_SEQUENCE_REPAIR_VERSION}+{MARKDOWN_TOKEN_BINDING_VERSION}"
     f"+compat-{SEMANTIC_PROMPT_VERSION}+{CAPTION_WINDOW_PROMPT_VERSION}"
 )
+from volc_asr import extract_wav  # noqa: E402
 
 
 def _env_number(name: str, default: float) -> float:
@@ -419,11 +430,13 @@ def api_ai_lab_context(job_id: str, item: str = "001") -> dict[str, Any]:
                 validation_tokens,
                 prefix="M",
                 max_characters=120,
-                pause_marker_ms=80,
+                pause_marker_ms=SEMANTIC_PAUSE_MARKER_MS,
                 split_on_utterance=False,
                 split_on_long_pause=True,
-                pause_split_ms=300,
+                pause_split_ms=SEMANTIC_LINE_SPLIT_PAUSE_MS,
                 min_characters_before_pause_break=48,
+                include_terminal_pause_marker=True,
+                capacity_slack_characters=SEMANTIC_LINE_CAPACITY_SLACK,
             )
         )
     else:
@@ -1655,8 +1668,11 @@ async def api_reanalyze_subtitles(job_id: str, request: Request, item: str = "00
         project = _sanitize_edit_project({**existing, **payload}, existing) if payload else existing
         settings = _load_settings()
         tokens = [token for sentence in project.get("sentences", []) for token in sentence.get("tokens", [])]
-        source = Path(project.get("render_source_video") or project.get("current_video") or "")
+        source = _project_media_path(project)
+        if source is None:
+            raise HTTPException(status_code=400, detail="找不到智能分析所需的视频或音频源")
         width, height = video_size(source)
+        prosody = await asyncio.to_thread(_attach_project_prosody, job_dir, project, tokens, source)
         preset = get_style_preset(project.get("style_preset_id") or "default-white", STYLE_PRESETS_PATH)
         subtitle_style = preset.get("subtitle") or {}
         capacity = build_layout_capacity(subtitle_style, width, height)
@@ -1677,6 +1693,7 @@ async def api_reanalyze_subtitles(job_id: str, request: Request, item: str = "00
             protocol=str(settings.get("llm_protocol") or "anchored-markdown-v2"),
             business_terms=list(settings.get("business_terms") or []),
         )
+        analysis["prosody"] = prosody
         if analysis.get("status") != "ok":
             previous = project.get("analysis") if isinstance(project.get("analysis"), dict) else {}
             if previous.get("status") == "ok":
@@ -1715,13 +1732,16 @@ async def api_reflow_subtitles(job_id: str, request: Request, item: str = "001")
         existing = _load_or_create_edit_project(job_dir, _read_job(job_id), item)
         payload = await _read_json_object(request, source="按预设重新断句", required=False)
         project = _sanitize_edit_project({**existing, **payload}, existing) if payload else existing
-        source = Path(project.get("render_source_video") or project.get("current_video") or "")
+        source = _project_media_path(project)
+        if source is None:
+            raise HTTPException(status_code=400, detail="找不到重新断句所需的视频或音频源")
         width, height = video_size(source)
         preset = get_style_preset(project.get("style_preset_id") or "default-white", STYLE_PRESETS_PATH)
         settings = _load_settings()
         subtitle_style = preset.get("subtitle") or {}
         if not any(sentence.get("edited") or sentence.get("timing_pending") for sentence in project.get("sentences", [])):
             tokens = [token for sentence in project.get("sentences", []) for token in sentence.get("tokens", [])]
+            prosody = await asyncio.to_thread(_attach_project_prosody, job_dir, project, tokens, source)
             capacity = build_layout_capacity(subtitle_style, width, height)
             analysis = await asyncio.to_thread(
                 analyze_transcript,
@@ -1740,6 +1760,7 @@ async def api_reflow_subtitles(job_id: str, request: Request, item: str = "001")
                 protocol=str(settings.get("llm_protocol") or "anchored-markdown-v2"),
                 business_terms=list(settings.get("business_terms") or []),
             )
+            analysis["prosody"] = prosody
             if analysis.get("status") != "ok":
                 raise HTTPException(status_code=422, detail=f"完整文案断句失败：{analysis.get('reason') or 'unknown'}")
             apply_high_confidence_corrections(tokens, analysis)
@@ -2483,6 +2504,14 @@ def _load_or_create_edit_project(job_dir: Path, job: dict[str, Any], item_id: st
     if project_path.exists():
         try:
             saved_project = _sanitize_edit_project(read_json_file(project_path), current_project)
+            current_source = _project_media_path(current_project)
+            if saved_project.get("sentences") and current_source is None:
+                # Missing media/checkpoints must never destroy a user's last editor
+                # snapshot.  Keep the project intact and let the page show an
+                # explicit source-missing state instead of replacing it with a
+                # one-line title placeholder.
+                _annotate_sentence_break_sources(saved_project["sentences"], saved_project.get("analysis", {}))
+                return saved_project
             source_segments_ready = bool(_load_editor_segments(job_dir, item))
             stale_placeholder = source_segments_ready and _is_unedited_placeholder_project(saved_project, item, job)
             stale_analysis = (
@@ -2613,11 +2642,13 @@ def _blank_edit_project(job_dir: Path, job: dict[str, Any], item: dict[str, Any]
     output_dir = Path(item.get("output_dir") or job_dir / "output")
     preview_video = _find_preview_video(output_dir)
     work_video = job_dir / "work" / item["id"] / "cut_no_subtitles.mp4"
-    clean_source = work_video if work_video.exists() else None
-    render_source = clean_source or preview_video
+    clean_source = work_video if work_video.is_file() else None
+    recovered_proxy = _existing_editor_proxy_source(job_dir, str(item["id"]))
+    render_source = clean_source or preview_video or recovered_proxy
     duration = 0.0
-    for candidate in (render_source, preview_video, Path(item.get("video") or "")):
-        if candidate and candidate.exists():
+    item_video = _optional_path(item.get("video"))
+    for candidate in (render_source, preview_video, item_video):
+        if candidate and candidate.is_file():
             try:
                 duration = media_duration(candidate)
                 break
@@ -2668,8 +2699,20 @@ def _blank_edit_project(job_dir: Path, job: dict[str, Any], item: dict[str, Any]
         "duration": duration,
         "current_video": str(render_source or ""),
         "render_source_video": str(render_source or preview_video or ""),
-        "preview_source": "clean-no-subtitles" if clean_source else "burned-output-fallback",
-        "preview_warning": "" if clean_source else "这个任务没有无字幕精修源，预览可能出现双字幕。请重新处理一次视频后再精修。",
+        "preview_source": (
+            "clean-no-subtitles"
+            if clean_source
+            else "editor-proxy-recovery"
+            if recovered_proxy and render_source == recovered_proxy
+            else "burned-output-fallback"
+        ),
+        "preview_warning": (
+            ""
+            if clean_source
+            else "原始精修素材已经缺失，当前使用缓存代理视频恢复预览；重新导出前需要重新处理一次视频。"
+            if recovered_proxy and render_source == recovered_proxy
+            else "这个任务没有无字幕精修源，预览可能出现双字幕。请重新处理一次视频后再精修。"
+        ),
         "sentences": [],
         "analysis": _load_transcript_analysis(job_dir, item["id"]),
         "outputs": {},
@@ -3776,6 +3819,118 @@ def _safe_path_segment(value: Any) -> str:
     return "".join(char for char in str(value) if char.isalnum() or char in {"-", "_"})[:80]
 
 
+def _optional_path(value: Any) -> Path | None:
+    raw = str(value or "").strip()
+    return Path(raw) if raw else None
+
+
+def _project_media_path(project: dict[str, Any]) -> Path | None:
+    for key in ("render_source_video", "current_video"):
+        candidate = _optional_path(project.get(key))
+        if candidate is not None and candidate.is_file():
+            return candidate
+    return None
+
+
+def _existing_editor_proxy_source(job_dir: Path, item_id: str) -> Path | None:
+    safe_item = _safe_path_segment(item_id) or "001"
+    asset_dir = (job_dir / "work" / "editor_assets" / safe_item).resolve()
+    candidate = (asset_dir / "proxy.mp4").resolve()
+    if candidate.parent != asset_dir or not candidate.is_file() or candidate.stat().st_size < 1024:
+        return None
+    return candidate
+
+
+def _attach_project_prosody(
+    job_dir: Path,
+    project: dict[str, Any],
+    tokens: list[dict[str, Any]],
+    source: Path | None = None,
+) -> dict[str, Any]:
+    source = source or _project_media_path(project)
+    if source is None or not source.is_file():
+        return {
+            "version": 1,
+            "status": "skipped",
+            "error": "source_missing",
+            "boundary_count": 0,
+            "medium_or_strong_count": 0,
+            "boundaries": [],
+        }
+    item_id = _safe_path_segment(project.get("item_id") or "001") or "001"
+    cache_dir = job_dir / "work" / "editor_prosody" / item_id
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    cache_path = cache_dir / "boundaries.json"
+    signature_payload = {
+        "version": 1,
+        "source": str(source.resolve()),
+        "source_size": source.stat().st_size,
+        "source_mtime_ns": source.stat().st_mtime_ns,
+        "tokens": [
+            [
+                str(token.get("id") or ""),
+                round(float(token.get("start") or 0.0), 3),
+                round(float(token.get("end") or 0.0), 3),
+                str(token.get("text") or ""),
+            ]
+            for token in tokens
+        ],
+    }
+    signature = hashlib.sha256(
+        json.dumps(signature_payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()
+    boundaries: list[dict[str, Any]] = []
+    error = ""
+    if cache_path.is_file():
+        try:
+            cached = read_json_file(cache_path)
+            if isinstance(cached, dict) and cached.get("signature") == signature and isinstance(cached.get("boundaries"), list):
+                boundaries = cached["boundaries"]
+        except RuntimeError:
+            pass
+    if not boundaries and len(tokens) >= 2:
+        wav_path = cache_dir / f".prosody-{uuid.uuid4().hex}.wav"
+        try:
+            extract_wav(source, wav_path)
+            boundaries = extract_prosody_boundaries(tokens, wav_path)
+            cache_path.write_text(
+                json.dumps(
+                    {"version": 1, "signature": signature, "boundaries": boundaries},
+                    ensure_ascii=False,
+                    indent=2,
+                ),
+                encoding="utf-8",
+            )
+        except Exception as exc:
+            error = f"{type(exc).__name__}: {exc}"
+        finally:
+            wav_path.unlink(missing_ok=True)
+    by_after_token = {
+        str(boundary.get("after_token_id") or ""): boundary
+        for boundary in boundaries
+        if isinstance(boundary, dict)
+    }
+    for token in tokens:
+        token.pop("prosody_after", None)
+        evidence = by_after_token.get(str(token.get("id") or ""))
+        if evidence:
+            token["prosody_after"] = evidence
+    return {
+        "version": 1,
+        "status": "ok" if boundaries else ("failed" if error else "skipped"),
+        "error": error,
+        "boundary_count": len(boundaries),
+        "medium_or_strong_count": sum(
+            1
+            for boundary in boundaries
+            if boundary.get("prosody_strength") in {"medium", "strong"}
+        ),
+        "boundaries": boundaries,
+        "source": "local_editor_audio",
+        "signature": signature,
+    }
+
+
 def _download_url_for_path(job_dir: Path, path: Path) -> str:
     output_dir = (job_dir / "output").resolve()
     resolved = path.resolve()
@@ -3818,8 +3973,8 @@ def _ensure_editor_assets(job_dir: Path, project: dict[str, Any]) -> dict[str, A
 
 
 def _ensure_editor_assets_unlocked(job_dir: Path, project: dict[str, Any]) -> dict[str, Any]:
-    source = Path(project.get("render_source_video") or project.get("current_video") or "")
-    if not source.exists():
+    source = _project_media_path(project)
+    if source is None:
         return {"thumbs": [], "waveform": [], "duration": project.get("duration") or 0, "error": "source_missing"}
     item_id = _safe_path_segment(project.get("item_id") or "001") or "001"
     asset_dir = job_dir / "work" / "editor_assets" / item_id
@@ -3935,7 +4090,7 @@ def _editor_proxy_path(job_dir: Path, project: dict[str, Any]) -> Path | None:
     item_id = _safe_path_segment(project.get("item_id") or "001") or "001"
     manifest_path = job_dir / "work" / "editor_assets" / item_id / "manifest.json"
     if not manifest_path.is_file():
-        return None
+        return _existing_editor_proxy_source(job_dir, item_id)
     try:
         manifest = read_json_file(manifest_path)
     except RuntimeError:

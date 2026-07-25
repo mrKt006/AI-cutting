@@ -18,6 +18,7 @@ sys.path.insert(0, str(ROOT))
 
 from web.app import (  # noqa: E402
     _aggregate_job_usage,
+    _attach_project_prosody,
     _build_job_zip,
     _delete_job_directory,
     _editor_analysis_fingerprint,
@@ -70,6 +71,40 @@ def main() -> int:
             return 1
     finally:
         os.environ["PATH"] = original_path
+
+    with tempfile.TemporaryDirectory(prefix="ai-cutting-editor-prosody-") as tmp:
+        prosody_job = Path(tmp) / "job"
+        prosody_source = prosody_job / "source.mp4"
+        prosody_source.parent.mkdir(parents=True)
+        prosody_source.write_bytes(b"fake-media")
+        prosody_tokens = [
+            {"id": "t1", "text": "这", "start": 0.0, "end": 0.2},
+            {"id": "t2", "text": "是", "start": 0.3, "end": 0.5},
+        ]
+        fake_boundaries = [
+            {
+                "after_token_id": "t1",
+                "before_token_id": "t2",
+                "prosody_score": 0.8,
+                "prosody_strength": "strong",
+            }
+        ]
+        with (
+            patch("web.app.extract_wav", side_effect=lambda _source, output: output.write_bytes(b"wav")),
+            patch("web.app.extract_prosody_boundaries", return_value=fake_boundaries),
+        ):
+            prosody = _attach_project_prosody(
+                prosody_job,
+                {"item_id": "001", "current_video": str(prosody_source)},
+                prosody_tokens,
+            )
+        if (
+            prosody.get("status") != "ok"
+            or prosody.get("medium_or_strong_count") != 1
+            or prosody_tokens[0].get("prosody_after", {}).get("prosody_strength") != "strong"
+        ):
+            print("Editor prosody attachment check failed.")
+            return 1
 
     from web.app import _sanitize_title_clips
 

@@ -10,8 +10,13 @@ from typing import Any
 
 
 MARKDOWN_PROTOCOL_VERSION = "anchored-markdown-v2"
-MARKDOWN_SEMANTIC_PROMPT_VERSION = "2026-07-23-anchored-markdown-semantic-v5"
-MARKDOWN_CAPTION_PROMPT_VERSION = "2026-07-23-boundary-id-caption-v9-single-flash"
+MARKDOWN_SEMANTIC_PROMPT_VERSION = "2026-07-24-anchored-markdown-semantic-v7"
+MARKDOWN_TOKEN_BINDING_VERSION = "2026-07-24-token-binding-v2"
+MARKDOWN_CAPTION_PROMPT_VERSION = "2026-07-25-boundary-id-caption-v11-global-repair"
+SEMANTIC_PAUSE_MARKER_MS = 450
+SEMANTIC_LINE_SPLIT_PAUSE_MS = 1000
+SEMANTIC_LINE_CAPACITY_SLACK = 24
+SEMANTIC_STRONG_PAUSE_MS = 900
 
 SEMANTIC_MARKDOWN_PROMPT = """你是中文口播视频的语义剪辑导演。你的唯一内容目标是：从完整口播中保留说话者最后一次成功、完整、自然的表达，让成片没有口吃、假起始和被后文取代的失败版本。
 
@@ -32,18 +37,25 @@ SEMANTIC_MARKDOWN_PROMPT = """你是中文口播视频的语义剪辑导演。�
 1. 若前一段只是残缺起音、未完成句法、说错方向，随后立即从同一意图重新开始，删除失败版本，保留后面的成功版本。
 2. 若 A 与 B 具有相同主干、相同对象和相同语篇作用，而 B 补全或修正了 A，A 已不再贡献独立信息，则删除完整 A，保留完整 B。不能只删除两版之间不同的一个字。
 3. 若一次失败表达跨越技术锚点，在各行分别标记应删的原文；不得因为换行放弃判断。
-4. 相似、相邻或出现相同词本身不是删除证据。前句收尾与后句开头、强调、排比、递进、因果、转折、问答，以及同词承担不同句法角色时必须保留。
+4. 相似、相邻或出现相同词本身不是删除证据；必须判断它们是否在重复完成同一个表达任务。前句收尾与后句开头、强调、排比、递进、因果、转折、问答，以及同词承担不同句法角色时必须保留。
 5. 以“删后是否只剩一版完整命题”为最终检验。删后若改变事实、对象、数量、否定、条件、因果或语气，则拒绝删除；删后只是去掉一次失败尝试，则应删除。
 6. “不确定就保留”只适用于确有信息差或语篇作用无法判断的情形，不能用来回避证据充分的口吃、假起始和紧邻重说。
 7. 纠错只修正有充分上下文依据的 ASR 错词；禁止润色、改写事实或补写 ASR 漏词。
-8. [0.4s] 是真实停顿证据，不是原文，输出时不得复制。停顿帮助判断重启，但没有停顿也可能重说，有停顿也不必然删除。
+8. [0.5s] 是经过降噪的真实停顿证据，不是原文，输出时不得复制。停顿帮助判断重启，但没有停顿也可能重说，有停顿也不必然删除。一个完整词、专名或业务短语内部即使出现停顿，也不能把词的一部分当成失败表达；必须连同左右语法一起理解。
 9. 输出前做两遍检查：第一遍确认所有明显失败版本都已清理；第二遍去掉标记并把纠错取左侧，确认每行与输入原文逐字一致。
 10.两句话，意思一样，但有一句更详细补充了更多别的信息，这需要考虑是否是因为前一句说错了，这是后补的一句更完整的话，如果是则需要删除前一句不完整的话。
+11. 对“同一疑问/引导框架说到一半→明显停顿→从同一框架重新开始”的链，若后一句完成了前一句的表达任务，必须删除前一句从框架起点到停顿前的完整失败版本；禁止只删两遍之间不同的名词，留下“是不是有一个、我们有个、如果这个”等悬空残片。
+12. 识别“重复表达链”：若同一个意思连续说了两次或更多次，表达可以完全相同，也可以是逐次修正、补全或换一种近似说法；只要删除前面的版本后，剩下的口播在语义、事实和上下文上仍然完整通畅，就删除链中此前的所有版本，只保留最后一个成功版本。这里的“最后一个”不是输入中的最后一句，而是这条重复表达链的末项：它的下一句已经不再重复或近似表达同一个意思，而是继续讲新的内容。即使前面的某一版单独看语法完整，只要它没有最后一版之外的独立信息或语篇作用，也属于被后文取代的重说，必须删除。
 """
 
 CAPTION_MARKDOWN_PROMPT = """你是中文口播视频的最终字幕断句导演。你独立完成这一次断句，不存在后续模型替你审校。输入已经完成纠错和删词，是唯一不可改写的事实源。
-全文中的 <B数字> 是程序提供的合法字幕边界；<B数字|0.4s> 同时表示该位置有真实停顿。
+全文中的 <B数字> 是程序提供的合法字幕边界；<B数字|pause=0.4s|prosody=strong:0.82> 同时表示真实停顿和从音频提取的韵律边界强度。
 你只选择边界编号，不复写原文，不返回 JSON，不返回解释。
+
+最高优先级硬约束：
+1. 每条字幕必须包含能够承载当前信息的内容主体。任何必须依附前文才能成立的句尾成分、语气词、助词或结构词，都不得单独成为字幕，也不得仅与其他功能词组成字幕。禁止在句末依附成分之前设置边界，它必须跟随自己修饰或补充的内容。
+2. 输出前必须从最后一条向前逐条还原检查，尤其检查全文最后一个边界：不得留下孤立单字、纯功能词字幕、词中断开、超过11字或真实像素超宽。发现任意一项就重新选择边界后再输出。
+3. 以上约束高于字数均衡、视觉节奏和单纯停顿。停顿或韵律证据不能使依附性成分获得独立语义。
 
 输出格式只能是按时间顺序排列的边界编号，每行一个：
 B5
@@ -57,13 +69,13 @@ NO_BREAK
 1. 你必须连续阅读整份原文；程序已去掉能够确定的词内位置，但剩余 B 仍只是技术候选，不代表句子、气口或段落，存在绝不代表应该选择。
 2. 只能返回输入中真实存在的 B 编号，禁止返回文字、标点、代码块、说明或自行创造编号。
 3. 每条字幕最多 11 个可见字符；英文词、数字单位和连续字母算一个不可拆整体。
-4. 先按实际口播，再按语义断句。带秒数的 B 是真实换气证据，应优先考虑；但停顿落在词组或未完成表达内部时不能机械切开。没有明显停顿而口播很长时，必须在不超过 11 字的前提下选择语义最自然的位置。
+4. 先按实际口播，再按语义断句。prosody=strong/medium 表示该处同时获得停顿、句尾延长、能量谷底或音高重置等声音证据；在不拆词、不造成误读时，它必须优先于字数均衡。停顿落在词组或未完成表达内部时仍不能机械切开。没有明显韵律边界而口播很长时，必须在不超过 11 字的前提下选择语义最自然的位置。
 5. 禁止拆词、专名、数字单位、修饰语与中心词、介词结构、否定结构、动词与必要宾语。
 6. 每张字幕要让观众当下知道“正在表达什么”，但不要求成为完整书面句。话题、时间地点、条件、数量框架和完整名词短语可以独立显示，例如“今年有一批 / 从来不敢出镜的老板”。
 7. 连续字幕可以自然承接。只有当前分组会诱导观众先形成错误句法、看到下一张后必须回读修正，才算坏断句；不要因为主谓、动宾或定中关系跨字幕就机械合并。
 8. 新步骤、新话题或新动作在口播中重新起句时，应从新字幕开始；不要把“第三步、接下来、最后”等粘在上一动作末尾。
 9. 同词重复不等于坏断句。若前后承担不同句法作用或构成强调、递进、对比，必须保持自然表达，例如“播放量从来不是重点 / 重点是客户”。
-10. 第一条和最后一条也必须自然；禁止留下孤立代词、助词、词根或无法独立理解的单字。
+10. 第一条和最后一条也必须自然；一条字幕若只有依附性成分，即使它具有语气作用或位于整段末尾，也仍然属于无效断句。
 11. 输出前按所选编号还原全文：逐条复算字符数，结合真实停顿连续朗读相邻两条，并检查最后一条。发现超长、拆词、歧义、回读或孤字就重新选择编号。
 """
 
@@ -106,6 +118,8 @@ def build_markdown_lines(
     split_on_long_pause: bool = True,
     pause_split_ms: int = 450,
     min_characters_before_pause_break: int = 8,
+    include_terminal_pause_marker: bool = False,
+    capacity_slack_characters: int = 0,
 ) -> list[dict[str, Any]]:
     if prefix not in {"M", "C"}:
         raise ValueError("Markdown 行锚点前缀必须是 M 或 C")
@@ -121,7 +135,9 @@ def build_markdown_lines(
             index + 1 >= len(tokens)
             or _utterance_group(tokens[index + 1]) != _utterance_group(token)
         )
-        capacity_break = visible >= max_characters
+        capacity_break = visible >= max_characters + max(
+            0, int(capacity_slack_characters)
+        )
         acoustic_break = (
             split_on_long_pause
             and pause_ms >= pause_split_ms
@@ -135,7 +151,17 @@ def build_markdown_lines(
         for local_index in range(start, end + 1):
             inline_parts.append(str(tokens[local_index].get("text") or ""))
             local_pause = _pause_after_ms(tokens, local_index)
-            if local_index < end and local_pause >= pause_marker_ms:
+            if (
+                local_pause >= pause_marker_ms
+                and (
+                    local_index < end
+                    or (
+                        include_terminal_pause_marker
+                        and local_index == end
+                        and local_index + 1 < len(tokens)
+                    )
+                )
+            ):
                 inline_parts.append(f"[{local_pause / 1000:.1f}s]")
         rows.append(
             {
@@ -176,8 +202,16 @@ def build_caption_boundary_source(
         boundary_id = f"B{index + 1}"
         boundary_map[boundary_id] = index
         pause_ms = _pause_after_ms(tokens, index)
-        if pause_ms >= pause_marker_ms:
-            parts.append(f"<{boundary_id}|{pause_ms / 1000:.1f}s>")
+        prosody = tokens[index].get("prosody_after") or {}
+        strength = str(prosody.get("prosody_strength") or "")
+        score = float(prosody.get("prosody_score") or 0.0)
+        if strength in {"medium", "strong"}:
+            parts.append(
+                f"<{boundary_id}|pause={pause_ms / 1000:.1f}s|"
+                f"prosody={strength}:{score:.2f}>"
+            )
+        elif pause_ms >= pause_marker_ms:
+            parts.append(f"<{boundary_id}|pause={pause_ms / 1000:.1f}s>")
         else:
             parts.append(f"<{boundary_id}>")
     return "".join(parts), boundary_map
@@ -487,6 +521,151 @@ def parse_semantic_markdown(
         "normalized_operations": normalized_operations,
         "raw_response": raw,
     }
+
+
+_RESTART_FRAMES = (
+    "是不是",
+    "有没有",
+    "能不能",
+    "会不会",
+    "要不要",
+    "我们有",
+    "如果",
+    "因为",
+    "然后",
+    "就是",
+)
+
+
+def _token_text_matches(
+    tokens: list[dict[str, Any]], start_i: int, expected: str
+) -> bool:
+    rendered = ""
+    for token in tokens[start_i:]:
+        rendered += str(token.get("text") or "")
+        if len(rendered) >= len(expected):
+            return rendered == expected
+    return False
+
+
+def detect_semantic_markup_risks(
+    markup: dict[str, Any],
+    tokens: list[dict[str, Any]],
+    *,
+    strong_pause_ms: int = SEMANTIC_STRONG_PAUSE_MS,
+) -> list[dict[str, Any]]:
+    """Find a few high-signal contradictions without deciding what should be cut."""
+    deletions = sorted(
+        [dict(row) for row in markup.get("deletions", []) if isinstance(row, dict)],
+        key=lambda row: (int(row.get("start_i", -1)), int(row.get("end_i", -1))),
+    )
+    risks: list[dict[str, Any]] = []
+    groups: list[list[dict[str, Any]]] = []
+    for deletion in deletions:
+        if (
+            groups
+            and int(deletion.get("start_i", -1))
+            <= int(groups[-1][-1].get("end_i", -1)) + 1
+        ):
+            groups[-1].append(deletion)
+        else:
+            groups.append([deletion])
+    for group in groups:
+        start_i = int(group[0].get("start_i", -1))
+        end_i = int(group[-1].get("end_i", -1))
+        crossed = [
+            {
+                "after_i": index,
+                "pause_ms": _pause_after_ms(tokens, index),
+            }
+            for index in range(max(0, start_i), min(end_i, len(tokens) - 1))
+            if _pause_after_ms(tokens, index) >= strong_pause_ms
+        ]
+        if not crossed:
+            continue
+        source_text = "".join(
+            str(token.get("text") or "")
+            for token in tokens[max(0, start_i) : min(len(tokens), end_i + 1)]
+        )
+        risks.append(
+            {
+                "code": "deletion_crosses_strong_pause",
+                "start_i": start_i,
+                "end_i": end_i,
+                "source_text": source_text,
+                "line_ids": sorted(
+                    {
+                        str(row.get("line_id") or "")
+                        for row in group
+                        if str(row.get("line_id") or "")
+                    }
+                ),
+                "candidate_ids": [
+                    str(row.get("candidate_id") or "")
+                    for row in group
+                    if str(row.get("candidate_id") or "")
+                ],
+                "message": (
+                    f"连续删除“{source_text}”跨越强停顿 "
+                    + "、".join(f"{row['pause_ms']}ms" for row in crossed)
+                    + "；必须重新确认停顿两侧是否属于同一次失败表达"
+                ),
+            }
+        )
+
+    deleted_indices = {
+        index
+        for deletion in deletions
+        for index in range(
+            int(deletion.get("start_i", -1)),
+            int(deletion.get("end_i", -1)) + 1,
+        )
+        if 0 <= index < len(tokens)
+    }
+    for boundary_i in range(len(tokens) - 1):
+        pause_ms = _pause_after_ms(tokens, boundary_i)
+        if pause_ms < strong_pause_ms:
+            continue
+        right_i = boundary_i + 1
+        for frame in _RESTART_FRAMES:
+            if not _token_text_matches(tokens, right_i, frame):
+                continue
+            left_i = None
+            for candidate_i in range(max(0, boundary_i - 18), boundary_i + 1):
+                if _token_text_matches(tokens, candidate_i, frame):
+                    left_i = candidate_i
+            if left_i is None:
+                continue
+            left_attempt = set(range(left_i, boundary_i + 1))
+            if left_attempt and left_attempt.issubset(deleted_indices):
+                continue
+            implicated = [
+                str(row.get("candidate_id") or "")
+                for row in deletions
+                if int(row.get("start_i", -1)) <= boundary_i
+                and int(row.get("end_i", -1)) >= left_i
+                and str(row.get("candidate_id") or "")
+            ]
+            risks.append(
+                {
+                    "code": "incomplete_restart_left_behind",
+                    "start_i": left_i,
+                    "end_i": right_i + max(0, len(frame) - 1),
+                    "boundary_i": boundary_i,
+                    "source_text": "".join(
+                        str(token.get("text") or "")
+                        for token in tokens[left_i : min(len(tokens), right_i + 16)]
+                    ),
+                    "line_ids": [],
+                    "candidate_ids": implicated,
+                    "message": (
+                        f"强停顿 {pause_ms}ms 两侧都从“{frame}”起句，"
+                        "但前一遍没有被完整删除；不能只删局部差异留下悬空残片"
+                    ),
+                }
+            )
+            break
+    return risks
 
 
 def _parse_caption_line(

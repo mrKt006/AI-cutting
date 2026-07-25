@@ -60,6 +60,7 @@ def main() -> int:
         ("Pipeline resume", [py, "scripts/check_pipeline_resume.py"]),
         ("Render profile compatibility", [py, "scripts/check_render_profiles.py"]),
         ("Subtitle timing offset", [py, "scripts/check_subtitle_timing.py"]),
+        ("Prosody boundaries", [py, "scripts/check_prosody.py"]),
         ("Evaluation report", [py, "scripts/check_evaluation_report.py"]),
         ("Semantic gold evaluation", [py, "scripts/evaluate_semantic_gold.py"]),
         ("Training export", [py, "scripts/check_training_export.py"]),

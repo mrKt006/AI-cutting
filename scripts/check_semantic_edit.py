@@ -18,6 +18,7 @@ from asr_provider import (  # noqa: E402
     transcribe_audio,
 )
 from caption_planner import (  # noqa: E402
+    CAPTION_SEQUENCE_REPAIR_VERSION,
     CAPTION_WINDOW_PROMPT,
     CAPTION_WINDOW_VERSION,
     _build_caption_windows,
@@ -486,14 +487,14 @@ def main() -> int:
         ],
     }, anchored_tokens, anchors=build_semantic_windows(anchored_tokens, [])[0]["anchor_map"], allowed_range=(0, len(anchored_tokens) - 1), window_id="W001")
     assert [row["after_i"] for row in exact_segments] == [1, 6]
-    oversized_microblocks = normalize_caption_window_response({
+    at_limit_microblocks = normalize_caption_window_response({
             "version": CAPTION_WINDOW_VERSION,
             "segments": [
                 {"text": "每天每天几十个精准客资", "grade": "acceptable"},
                 {"text": "进来", "grade": "preferred"},
             ],
         }, anchored_tokens, anchors=build_semantic_windows(anchored_tokens, [])[0]["anchor_map"], allowed_range=(0, len(anchored_tokens) - 1), window_id="W001")
-    assert oversized_microblocks[0]["planning_overflow"] is True
+    assert at_limit_microblocks[0]["planning_overflow"] is False
     runaway_window_tokens = tokens_from_text(
         "这是一段明显没有执行分组要求而整段返回的超长字幕规划内容",
         0.0,
@@ -563,7 +564,32 @@ def main() -> int:
             {"display_text": "仓库", "source_indices": [10, 11]},
         ],
     )
-    assert orphan_tail_risks["actionable_issues"][0]["category"] == "forced_misread"
+    assert any(
+        issue["category"] == "short_fragment"
+        for issue in orphan_tail_risks["actionable_issues"]
+    )
+    particle_tail_tokens = tokens_from_text(
+        "被压制住很多年呢", 0.0, 1.8, prefix="particle-tail-risk"
+    )
+    particle_tail_risks = detect_caption_sequence_risks(
+        particle_tail_tokens,
+        [
+            {"display_text": "被压制住很多年", "source_indices": [0, 6]},
+            {"display_text": "呢", "source_indices": [7, 7]},
+        ],
+    )
+    assert any(
+        issue["category"] == "short_fragment"
+        and issue["left"] == "呢"
+        for issue in particle_tail_risks["actionable_issues"]
+    )
+    natural_particle_tail = detect_caption_sequence_risks(
+        particle_tail_tokens,
+        [
+            {"display_text": "被压制住很多年呢", "source_indices": [0, 7]},
+        ],
+    )
+    assert not natural_particle_tail["actionable_issues"], natural_particle_tail
     adverb_chain_tokens = tokens_from_text(
         "但是我必定一定要负责", 0.0, 2.0, prefix="adverb-chain-risk"
     )
@@ -597,6 +623,161 @@ def main() -> int:
         ],
     )
     assert pronoun_attribute_risks["actionable_issues"][0]["category"] == "forced_misread"
+    short_head_tokens = tokens_from_text(
+        "今年有一批从来不敢出镜的老板",
+        0.0,
+        3.0,
+        prefix="short-head-risk",
+    )
+    short_head_risks = detect_caption_sequence_risks(
+        short_head_tokens,
+        [
+            {"display_text": "今年", "source_indices": [0, 1]},
+            {
+                "display_text": "有一批从来不敢出镜的老板",
+                "source_indices": [2, len(short_head_tokens) - 1],
+            },
+        ],
+    )
+    assert any(
+        issue["category"] == "short_fragment"
+        for issue in short_head_risks["actionable_issues"]
+    )
+    dangling_attribute_tokens = tokens_from_text(
+        "让AI彻底的搞懂你的业务",
+        0.0,
+        2.0,
+        prefix="dangling-attribute-risk",
+    )
+    dangling_attribute_end = next(
+        index
+        for index in range(len(dangling_attribute_tokens))
+        if "".join(
+            token["text"] for token in dangling_attribute_tokens[: index + 1]
+        )
+        == "让AI彻底的"
+    )
+    dangling_attribute_risks = detect_caption_sequence_risks(
+        dangling_attribute_tokens,
+        [
+            {
+                "display_text": "让AI彻底的",
+                "source_indices": [0, dangling_attribute_end],
+            },
+            {
+                "display_text": "搞懂你的业务",
+                "source_indices": [
+                    dangling_attribute_end + 1,
+                    len(dangling_attribute_tokens) - 1,
+                ],
+            },
+        ],
+    )
+    assert (
+        dangling_attribute_risks["actionable_issues"][0]["category"]
+        == "dangling_function"
+    )
+    modal_ba_tokens = tokens_from_text(
+        "你只需要把你自己的产品信息",
+        0.0,
+        2.0,
+        prefix="modal-ba-safe",
+    )
+    modal_ba_end = next(
+        index
+        for index in range(len(modal_ba_tokens))
+        if "".join(token["text"] for token in modal_ba_tokens[: index + 1])
+        == "你只需要"
+    )
+    modal_ba_risks = detect_caption_sequence_risks(
+        modal_ba_tokens,
+        [
+            {"display_text": "你只需要", "source_indices": [0, modal_ba_end]},
+            {
+                "display_text": "把你自己的产品信息",
+                "source_indices": [modal_ba_end + 1, len(modal_ba_tokens) - 1],
+            },
+        ],
+    )
+    assert not modal_ba_risks["actionable_issues"], modal_ba_risks
+    short_middle_end = next(
+        index
+        for index in range(len(modal_ba_tokens))
+        if "".join(token["text"] for token in modal_ba_tokens[: index + 1])
+        == "你只需要把你"
+    )
+    short_middle_captions = [
+        {"display_text": "你只需要", "source_indices": [0, modal_ba_end]},
+        {
+            "display_text": "把你",
+            "source_indices": [modal_ba_end + 1, short_middle_end],
+        },
+        {
+            "display_text": "自己的产品信息",
+            "source_indices": [
+                short_middle_end + 1,
+                len(modal_ba_tokens) - 1,
+            ],
+        },
+    ]
+    short_middle_risks = detect_caption_sequence_risks(
+        modal_ba_tokens,
+        short_middle_captions,
+    )
+    assert any(
+        issue["category"] == "short_fragment"
+        for issue in short_middle_risks["actionable_issues"]
+    )
+
+    def choose_short_middle_candidate(*_args, **kwargs):
+        request = kwargs["user_payload"]
+        selected_candidate = next(
+            candidate
+            for candidate in request["source"]["candidates"]
+            if [segment["text"] for segment in candidate["segments"]]
+            == ["你只需要", "把你自己的产品信息"]
+        )
+        return {
+            "version": CAPTION_SEQUENCE_REPAIR_VERSION,
+            "repair_id": request["repair_id"],
+            "choice_id": selected_candidate["choice_id"],
+            "confidence": 0.99,
+            "reason": "保留完整情态框架，把两字残片与右侧宾语合并",
+        }, {
+            "attempt_count": 1,
+            "usage": {
+                "prompt_tokens": 10,
+                "completion_tokens": 5,
+                "total_tokens": 15,
+            },
+        }
+
+    with patch(
+        "caption_planner._call_json_with_retry",
+        side_effect=choose_short_middle_candidate,
+    ):
+        short_middle_repair = repair_caption_sequence(
+            modal_ba_tokens,
+            short_middle_captions,
+            short_middle_risks["actionable_issues"],
+            base_url="https://example.test/v1",
+            api_key="secret",
+            model="flash",
+            timeout=30.0,
+        )
+    short_middle_result = apply_caption_sequence_repairs(
+        modal_ba_tokens,
+        short_middle_captions,
+        short_middle_repair,
+        layout={"hard_width_px": 2000},
+        style=None,
+        width=None,
+        height=None,
+    )
+    assert [row["display_text"] for row in short_middle_result] == [
+        "你只需要",
+        "把你自己的产品信息",
+    ]
     choices = _build_caption_sequence_choices(
         risk_tokens,
         global_start_i=0,
@@ -608,13 +789,56 @@ def main() -> int:
         3 not in {int(segment["end_i"]) for segment in choice["segments"][:-1]}
         for choice in choices
     )
+    prosody_tokens = tokens_from_text(
+        "这才是今年获客效率最高的打法",
+        0.0,
+        2.8,
+        prefix="prosody-choice",
+    )
+    prosody_tokens[4]["prosody_after"] = {
+        "prosody_score": 0.643,
+        "prosody_strength": "medium",
+    }
+    prosody_choices = _build_caption_sequence_choices(
+        prosody_tokens,
+        global_start_i=0,
+        current_internal_ends=set(),
+        forbidden_end_indices=set(),
+        required_internal_ranges=[],
+    )
+    assert prosody_choices
+    assert int(prosody_choices[0]["segments"][0]["end_i"]) == 4
+    assert prosody_choices[0]["segments"][0]["prosody_strength"] == "medium"
     selected = _normalize_caption_sequence_choice({
-        "version": "caption-sequence-choice-v2",
+        "version": CAPTION_SEQUENCE_REPAIR_VERSION,
         "choice_id": choices[0]["choice_id"],
         "confidence": 0.99,
         "reason": "功能词不再悬空",
     }, choices)
     assert selected["choice_id"] == choices[0]["choice_id"]
+    try:
+        _normalize_caption_sequence_choice({
+            "version": CAPTION_SEQUENCE_REPAIR_VERSION,
+            "choice_id": "KEEP_CURRENT",
+            "confidence": 1.0,
+            "reason": "保持原样",
+        }, choices, must_change=True)
+    except ValueError as exc:
+        assert "不能是 KEEP_CURRENT" in str(exc)
+    else:
+        raise AssertionError("确定性风险的局部重选不得保持已拒绝边界")
+    try:
+        _normalize_caption_sequence_choice({
+            "version": CAPTION_SEQUENCE_REPAIR_VERSION,
+            "repair_id": "R9999-split",
+            "choice_id": choices[0]["choice_id"],
+            "confidence": 0.99,
+            "reason": "返回了其他任务的答案",
+        }, choices, must_change=True, expected_repair_id="R0001-split")
+    except ValueError as exc:
+        assert "repair_id 必须逐字等于" in str(exc)
+    else:
+        raise AssertionError("局部重选答案不得冒充另一个 repair_id")
     connector_tokens = tokens_from_text(
         "不会那么高所以2015年", 0.0, 3.0, prefix="connector-repair"
     )
@@ -628,17 +852,47 @@ def main() -> int:
     connector_risks = detect_caption_sequence_risks(
         connector_tokens, connector_captions
     )
-    with patch("caption_planner._call_json_with_retry") as local_repair_call:
+    def choose_connector_candidate(*_args, **kwargs):
+        source = kwargs["user_payload"]["source"]
+        assert source["must_change"] is True
+        assert source["context_before"] == []
+        assert source["context_after"] == []
+        selected_candidate = next(
+            candidate
+            for candidate in source["candidates"]
+            if [segment["text"] for segment in candidate["segments"]]
+            == ["不会那么高", "所以2015年"]
+        )
+        return {
+            "version": CAPTION_SEQUENCE_REPAIR_VERSION,
+            "repair_id": kwargs["user_payload"]["repair_id"],
+            "choice_id": selected_candidate["choice_id"],
+            "confidence": 0.99,
+            "reason": "原边界把连接词所以悬空；新断法保留完整转折关系",
+        }, {
+            "attempt_count": 1,
+            "usage": {
+                "prompt_tokens": 10,
+                "completion_tokens": 5,
+                "total_tokens": 15,
+            },
+        }
+
+    with patch(
+        "caption_planner._call_json_with_retry",
+        side_effect=choose_connector_candidate,
+    ) as local_repair_call:
         connector_repair = repair_caption_sequence(
             connector_tokens,
             connector_captions,
             connector_risks["actionable_issues"],
             base_url="https://example.test/v1",
             api_key="secret",
-            model="pro",
+            model="flash",
             timeout=30.0,
         )
-    local_repair_call.assert_not_called()
+    local_repair_call.assert_called_once()
+    assert connector_repair["repairs"][0]["decision_source"] == "ai_local_risk_reselection"
     repaired_connector_captions = apply_caption_sequence_repairs(
         connector_tokens,
         connector_captions,
@@ -652,9 +906,99 @@ def main() -> int:
     assert repaired_connector_texts == [
         "不会那么高", "所以2015年",
     ], repaired_connector_texts
+    first_overflow_text = "一二三四五六七八九十甲乙"
+    second_overflow_text = "丙丁戊己庚辛壬癸子丑寅卯"
+    multi_overflow_tokens = tokens_from_text(
+        first_overflow_text + second_overflow_text,
+        0.0,
+        4.0,
+        prefix="multi-overflow",
+    )
+    first_overflow_end = len(first_overflow_text) - 1
+    multi_overflow_captions = [
+        {
+            "display_text": first_overflow_text,
+            "source_indices": [0, first_overflow_end],
+        },
+        {
+            "display_text": second_overflow_text,
+            "source_indices": [
+                first_overflow_end + 1,
+                len(multi_overflow_tokens) - 1,
+            ],
+        },
+    ]
+    multi_overflow_risks = detect_caption_sequence_risks(
+        multi_overflow_tokens,
+        multi_overflow_captions,
+    )
+    overflow_task_ids = {
+        issue["repair_id"]
+        for issue in multi_overflow_risks["actionable_issues"]
+        if issue["category"] == "hard_overflow"
+    }
+    assert overflow_task_ids == {"R0001-split", "R0002-split"}
+
+    def choose_first_scoped_candidate(*_args, **kwargs):
+        request = kwargs["user_payload"]
+        candidate = request["source"]["candidates"][0]
+        return {
+            "version": CAPTION_SEQUENCE_REPAIR_VERSION,
+            "repair_id": request["repair_id"],
+            "choice_id": candidate["choice_id"],
+            "confidence": 0.99,
+            "reason": "当前任务的第一项候选满足全部硬约束",
+        }, {
+            "attempt_count": 1,
+            "usage": {
+                "prompt_tokens": 10,
+                "completion_tokens": 5,
+                "total_tokens": 15,
+            },
+        }
+
+    with patch(
+        "caption_planner._call_json_with_retry",
+        side_effect=choose_first_scoped_candidate,
+    ) as multi_repair_call:
+        multi_overflow_repair = repair_caption_sequence(
+            multi_overflow_tokens,
+            multi_overflow_captions,
+            [
+                issue
+                for issue in multi_overflow_risks["actionable_issues"]
+                if issue["category"] == "hard_overflow"
+            ],
+            base_url="https://example.test/v1",
+            api_key="secret",
+            model="flash",
+            timeout=30.0,
+        )
+    assert multi_repair_call.call_count == 2
+    assert {
+        repair["repair_id"]
+        for repair in multi_overflow_repair["repairs"]
+    } == {"R0001-split", "R0002-split"}
+    repaired_multi_captions = apply_caption_sequence_repairs(
+        multi_overflow_tokens,
+        multi_overflow_captions,
+        multi_overflow_repair,
+        layout={"hard_width_px": 2000},
+        style=None,
+        width=None,
+        height=None,
+    )
+    assert not [
+        issue
+        for issue in detect_caption_sequence_risks(
+            multi_overflow_tokens,
+            repaired_multi_captions,
+        )["actionable_issues"]
+        if issue["category"] == "hard_overflow"
+    ]
     assert "segments 按原文顺序拼接后" in CAPTION_WINDOW_PROMPT
     assert "source.plain_text" in CAPTION_WINDOW_PROMPT
-    assert "动词与必要宾语" in CAPTION_WINDOW_PROMPT
+    assert "主谓、动宾、定中或介词结构必要时可以跨" in CAPTION_WINDOW_PROMPT
     caption_windows = _build_caption_windows(readable_tokens := tokens_from_text(
         "今年有一批从来不敢出镜的老板", 0.0, 3.0, prefix="readable"
     ))
@@ -1666,15 +2010,17 @@ def main() -> int:
     def complete_caption_window(*_args, **kwargs):
         source = kwargs["user_payload"]["source"]
         window = caption_window_by_id[source["window_id"]]
+        token_start = int(window["target_start_i"])
+        token_stop = min(len(long_tokens), int(window["target_end_i"]) + 2)
         segments = [
             {
                 "text": "".join(
                     token["text"]
-                    for token in long_tokens[index : min(index + 2, window["context_end_i"] + 1)]
+                    for token in long_tokens[index : min(index + 2, token_stop)]
                 ),
                 "grade": "acceptable",
             }
-            for index in range(window["context_start_i"], window["context_end_i"] + 1, 2)
+            for index in range(token_start, token_stop, 2)
         ]
         return ({"version": CAPTION_WINDOW_VERSION, "segments": segments}, {
             "model": "pro", "usage": {}, "latency_ms": 1,
@@ -1689,7 +2035,7 @@ def main() -> int:
             model="flash",
             timeout=10,
         )
-    assert long_caption_plan["status"] == "ok"
+    assert long_caption_plan["status"] == "ok", long_caption_plan
     assert long_caption_plan["window_count"] == len(caption_windows)
     assert long_caption_plan["caption_ends"] == [len(long_tokens) - 1]
     assert caption_calls.call_count == len(caption_windows)
@@ -1728,8 +2074,8 @@ def main() -> int:
             model="flash",
             timeout=10,
         )
-    assert isolated_caption_plan["status"] == "ok"
-    assert isolated_caption_plan["reason"] == ""
+    assert isolated_caption_plan["status"] == "failed"
+    assert "合法路径" in isolated_caption_plan["reason"]
     assert isolated_caption_plan["window_failures"][0]["window_id"] == "W004"
     assert isolated_caption_plan["api_calls"] >= len(caption_windows) + 1
 

@@ -219,6 +219,7 @@ def main() -> int:
         proxy_path = proxy_dir / proxy_info["file"]
         assert proxy_path.is_file() and proxy_info["width"] == 160 and proxy_info["height"] == 90
         assert abs(media_duration(proxy_path) - media_duration(source)) < 0.15
+        assert _editor_proxy_path(proxy_job, {"item_id": "001"}) == proxy_path.resolve()
         (proxy_dir / "manifest.json").write_text(json.dumps({"proxy": proxy_info}), encoding="utf-8")
         assert _editor_proxy_path(proxy_job, {"item_id": "001"}) == proxy_path.resolve()
         _render_timeline_video(

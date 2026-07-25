@@ -983,6 +983,64 @@ def main() -> int:
     restart_removed, restart_removed_ids = _ai_removal_segments([restart_segment], restart_analysis, "standard")
     assert restart_removed and restart_removed_ids == set(first_restart_ids)
 
+    pause_absorption_tokens = [
+        {"id": "splice-prev", "text": "A", "start": 0.00, "end": 0.40},
+        {"id": "splice-delete-1", "text": "B", "start": 0.80, "end": 1.00},
+        {"id": "splice-delete-2", "text": "C", "start": 1.50, "end": 2.00},
+        {"id": "splice-next", "text": "D", "start": 2.50, "end": 2.80},
+    ]
+    pause_absorption_analysis = {
+        "pipeline_version": "anchored-markdown-v2",
+        "delete_ranges": [
+            {
+                "token_ids": ["splice-delete-1"],
+                "source_indices": [1, 1],
+                "type": "ai_deletion",
+                "source_text": "B",
+            },
+            {
+                "token_ids": ["splice-delete-2"],
+                "source_indices": [2, 2],
+                "type": "ai_deletion",
+                "source_text": "C",
+            },
+        ],
+    }
+    pause_absorption_removed, pause_absorption_ids = _ai_removal_segments(
+        [TimingSegment(0.0, 2.8, "ABCD", tuple(pause_absorption_tokens))],
+        pause_absorption_analysis,
+        "standard",
+    )
+    assert pause_absorption_ids == {"splice-delete-1", "splice-delete-2"}
+    assert len(pause_absorption_removed) == 1
+    assert 0.44 <= pause_absorption_removed[0].start <= 0.46
+    assert 2.44 <= pause_absorption_removed[0].end <= 2.46
+    assert len(pause_absorption_analysis["compiled_delete_segments"]) == 1
+    assert all(
+        item.get("compiled_segment_id") == "cut-0001"
+        for item in pause_absorption_analysis["applied_delete_ranges"]
+    )
+
+    unapplied_gate_analysis = {
+        "status": "ok",
+        "pipeline_version": "anchored-markdown-v2",
+        "delete_ranges": [
+            {"token_ids": ["missing-cut"], "type": "ai_deletion", "source_text": "X"}
+        ],
+        "applied_delete_ranges": [],
+        "skipped_delete_ranges": [],
+        "corrections": [],
+        "validation": {
+            "valid": True,
+            "caption_coverage": 1.0,
+            "pixel_overflows": 0,
+        },
+        "layout_decision": {"status": "ai", "chunks": []},
+    }
+    unapplied_gate = _build_automatic_quality_gate(unapplied_gate_analysis, [])
+    assert not unapplied_gate["passed"]
+    assert any("没有进入音视频剪切计划" in reason for reason in unapplied_gate["blocking_reasons"])
+
     unsafe_analysis = {
         "delete_ranges": [
             {
@@ -1122,7 +1180,10 @@ def main() -> int:
             {"token_ids": [token["id"] for token in semantic_tokens[:10]], "text": "不是他们突然变勇敢了"},
             {"token_ids": [token["id"] for token in semantic_tokens[10:]], "text": "是因为做视频"},
         ],
-        "allowed_breaks": [{"after_token_id": semantic_tokens[4]["id"], "confidence": 0.9}],
+        "allowed_breaks": [
+            {"after_token_id": semantic_tokens[4]["id"], "confidence": 0.9},
+            {"after_token_id": semantic_tokens[5]["id"], "confidence": None},
+        ],
         "forbidden_breaks": [
             {
                 "token_ids": [semantic_tokens[2]["id"], semantic_tokens[3]["id"]],

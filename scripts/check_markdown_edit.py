@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import sys
+import tempfile
 from pathlib import Path
 from unittest.mock import patch
 
@@ -10,10 +11,18 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
 from markdown_edit import (  # noqa: E402
+    CAPTION_MARKDOWN_PROMPT,
+    MARKDOWN_CAPTION_PROMPT_VERSION,
+    MARKDOWN_SEMANTIC_PROMPT_VERSION,
+    SEMANTIC_MARKDOWN_PROMPT,
+    SEMANTIC_LINE_CAPACITY_SLACK,
+    SEMANTIC_LINE_SPLIT_PAUSE_MS,
+    SEMANTIC_PAUSE_MARKER_MS,
     EmptyMarkedTranscriptError,
     build_caption_boundary_source,
     build_markdown_lines,
     call_markdown_model,
+    detect_semantic_markup_risks,
     markdown_source,
     parse_caption_boundary_ids,
     parse_caption_markdown,
@@ -23,6 +32,9 @@ from llm_analysis import (  # noqa: E402
     _lexical_protected_breaks,
     analyze_transcript,
     apply_high_confidence_corrections,
+)
+from caption_planner import (  # noqa: E402
+    CAPTION_SEQUENCE_BATCH_REPAIR_VERSION,
 )
 from main import _ai_removal_segments  # noqa: E402
 from make_subtitle import TimingSegment  # noqa: E402
@@ -49,6 +61,49 @@ def _tokens(pieces: list[str], *, gaps: dict[int, float] | None = None) -> list[
     return rows
 
 
+def _choose_batched_caption_candidates(
+    preferred_segments: list[list[str]] | None = None,
+):
+    preferred_segments = preferred_segments or []
+
+    def choose(*_args, **kwargs):
+        source = kwargs["user_payload"]["source"]
+        decisions = []
+        for task in source["tasks"]:
+            candidates = list(task["candidates"])
+            selected = next(
+                (
+                    candidate
+                    for candidate in candidates
+                    if [segment["text"] for segment in candidate["segments"]]
+                    in preferred_segments
+                ),
+                candidates[0],
+            )
+            decisions.append({
+                "repair_id": task["repair_id"],
+                "choice_id": selected["choice_id"],
+                "confidence": 0.99,
+                "reason": "批量检查后选择左右语义和口播节奏最自然的候选",
+            })
+        payload = {
+            "version": CAPTION_SEQUENCE_BATCH_REPAIR_VERSION,
+            "decisions": decisions,
+        }
+        return payload, {
+            "attempt_count": 1,
+            "latency_ms": 10,
+            "usage": {
+                "prompt_tokens": 10,
+                "completion_tokens": 10,
+                "total_tokens": 20,
+            },
+            "raw_response": json.dumps(payload, ensure_ascii=False),
+        }
+
+    return choose
+
+
 def _line(prefix: str, tokens: list[dict], start_i: int, end_i: int, number: int) -> dict:
     return {
         "line_id": f"{prefix}{number:04d}",
@@ -70,6 +125,88 @@ def check_pause_serialization() -> None:
     )
     rendered = markdown_source(lines)
     assert rendered == "@M0001 这是[0.4s]原文", rendered
+
+
+def check_semantic_pause_evidence_is_denoised() -> None:
+    pieces = list("这是为了填满技术锚点而加入的一段正常口播内容发布的时候点左下角挂载企微刷到客户刷到")
+    index_by_prefix: dict[str, int] = {}
+    rendered = ""
+    for index, piece in enumerate(pieces):
+        rendered += piece
+        index_by_prefix[rendered] = index
+    gaps = {
+        index_by_prefix["这是为了填满技术锚点而加入的一段正常口播内容发布的时候点左下角挂载"]: 0.36,
+        index_by_prefix["这是为了填满技术锚点而加入的一段正常口播内容发布的时候点左下角挂载企"]: 0.28,
+        index_by_prefix["这是为了填满技术锚点而加入的一段正常口播内容发布的时候点左下角挂载企微"]: 1.9,
+        index_by_prefix["这是为了填满技术锚点而加入的一段正常口播内容发布的时候点左下角挂载企微刷到"]: 0.48,
+    }
+    tokens = _tokens(pieces, gaps=gaps)
+    lines = build_markdown_lines(
+        tokens,
+        prefix="M",
+        max_characters=120,
+        pause_marker_ms=SEMANTIC_PAUSE_MARKER_MS,
+        split_on_utterance=False,
+        split_on_long_pause=True,
+        pause_split_ms=SEMANTIC_LINE_SPLIT_PAUSE_MS,
+        min_characters_before_pause_break=20,
+        include_terminal_pause_marker=True,
+    )
+    source = markdown_source(lines)
+    assert "挂载企微[1.9s]" in source, source
+    assert "企[0.3s]微" not in source, source
+    assert "挂载[0.4s]企微" not in source, source
+    assert lines[0]["text"].endswith("挂载企微"), lines
+
+    capacity_tokens = _tokens(
+        [*(["前"] * 119), "企", "微", "刷", "到"],
+        gaps={120: 1.9},
+    )
+    capacity_lines = build_markdown_lines(
+        capacity_tokens,
+        prefix="M",
+        max_characters=120,
+        pause_marker_ms=SEMANTIC_PAUSE_MARKER_MS,
+        split_on_utterance=False,
+        split_on_long_pause=True,
+        pause_split_ms=SEMANTIC_LINE_SPLIT_PAUSE_MS,
+        min_characters_before_pause_break=48,
+        include_terminal_pause_marker=True,
+        capacity_slack_characters=SEMANTIC_LINE_CAPACITY_SLACK,
+    )
+    assert capacity_lines[0]["text"].endswith("企微"), capacity_lines[0]
+    assert capacity_lines[0]["inline_text"].endswith("企微[1.9s]"), capacity_lines[0]
+
+
+def check_semantic_risk_detector_catches_wrong_restart_spans() -> None:
+    pieces = list("挂载企微刷到客户刷到你看左下角是不是有一个企业是不是也有一个企业微信")
+    gaps = {
+        3: 1.9,
+        22: 1.21,
+    }
+    tokens = _tokens(pieces, gaps=gaps)
+    lines = [_line("M", tokens, 0, len(tokens) - 1, 1)]
+    wrong = parse_semantic_markdown(
+        "@M0001 挂载[-企-][-微-][-刷到-]客户刷到"
+        "你看左下角是不是有一个[-企业-]是不是也有一个企业微信",
+        lines,
+        tokens,
+    )
+    risks = detect_semantic_markup_risks(wrong, tokens)
+    assert {
+        row["code"] for row in risks
+    } == {
+        "deletion_crosses_strong_pause",
+        "incomplete_restart_left_behind",
+    }, risks
+
+    corrected = parse_semantic_markdown(
+        "@M0001 挂载企微[-刷到-]客户刷到"
+        "你看左下角[-是不是有一个企业-]是不是也有一个企业微信",
+        lines,
+        tokens,
+    )
+    assert not detect_semantic_markup_risks(corrected, tokens), corrected
 
 
 def check_ai_occurrences_are_not_borrowed() -> None:
@@ -170,7 +307,7 @@ def check_boundary_id_protocol_is_immutable() -> None:
     )
     source, boundary_map = build_caption_boundary_source(tokens)
     assert source == (
-        "让<B1>AI<B2>彻底<B3|0.4s>的<B4>搞懂<B5>你的<B6>业<B7>务"
+        "让<B1>AI<B2>彻底<B3|pause=0.4s>的<B4>搞懂<B5>你的<B6>业<B7>务"
     ), source
     parsed = parse_caption_boundary_ids("B3\nB7", boundary_map)
     assert not parsed["line_failures"], parsed
@@ -199,6 +336,23 @@ def check_boundary_id_protocol_is_immutable() -> None:
     )
     assert "<B4>" not in phrase_source and "<B5>" not in phrase_source
     assert "B4" not in phrase_map and "B5" not in phrase_map
+
+
+def check_caption_prompt_is_context_first_without_syntax_deadlock() -> None:
+    assert MARKDOWN_CAPTION_PROMPT_VERSION.endswith("v11-global-repair")
+    assert "prosody=strong/medium" in CAPTION_MARKDOWN_PROMPT
+    assert "停顿落在词组或未完成表达内部时仍不能机械切开" in CAPTION_MARKDOWN_PROMPT
+    assert "不要因为主谓、动宾或定中关系跨字幕就机械合并" in CAPTION_MARKDOWN_PROMPT
+    assert "任何必须依附前文才能成立的句尾成分" in CAPTION_MARKDOWN_PROMPT
+    assert "尤其检查全文最后一个边界" in CAPTION_MARKDOWN_PROMPT
+
+
+def check_semantic_prompt_keeps_last_successful_repeat() -> None:
+    assert MARKDOWN_SEMANTIC_PROMPT_VERSION.endswith("v7")
+    assert "识别“重复表达链”" in SEMANTIC_MARKDOWN_PROMPT
+    assert "删除链中此前的所有版本，只保留最后一个成功版本" in SEMANTIC_MARKDOWN_PROMPT
+    assert "它的下一句已经不再重复或近似表达同一个意思" in SEMANTIC_MARKDOWN_PROMPT
+    assert "语义、事实和上下文上仍然完整通畅" in SEMANTIC_MARKDOWN_PROMPT
 
 
 class _FakeResponse:
@@ -399,21 +553,191 @@ def check_semantic_format_failure_is_repaired_by_ai_then_executed() -> None:
     assert result["applied_delete_ranges"][0]["verification"]["candidate_confidence"] is None
 
 
-def check_caption_overflow_is_returned_to_ai_not_locally_split() -> None:
-    pieces = list("一二三四五六七八九十甲乙丙丁戊")
+def check_semantic_warning_never_vetoes_exact_pro_deletion() -> None:
+    pieces = list(
+        "疫情疫情的到来让每个人都措不疫情的到来让每个人都措不及防"
+    )
+    tokens = _tokens(pieces, gaps={1: 0.92})
+    style = _analysis_style()
+    layout = build_layout_capacity(style, 1920, 1080)
+    semantic = (
+        "@M0001 [-疫情-][-疫情的到来让每个人都措不-]"
+        "疫情的到来让每个人都措不及防"
+    )
+    responses = [
+        (semantic, _trace("语义编辑", semantic)),
+        ("B10", _trace("字幕断句", "B10")),
+    ]
+    with (
+        patch("llm_analysis.call_markdown_model", side_effect=responses) as mocked,
+        patch(
+            "llm_analysis._lexical_protected_breaks",
+            return_value=(set(), "test"),
+        ),
+        patch(
+            "llm_analysis.detect_caption_sequence_risks",
+            return_value={"actionable_issues": []},
+        ),
+    ):
+        result = analyze_transcript(
+            tokens,
+            base_url="https://example.invalid/v1",
+            model="deepseek-v4-flash",
+            api_key="test-key",
+            timeout=1,
+            layout=layout,
+            style=style,
+            width=1920,
+            height=1080,
+            fast_model="deepseek-v4-flash",
+            reasoning_model="deepseek-v4-pro",
+            protocol="anchored-markdown-v2",
+            include_debug=True,
+        )
+    assert result["status"] == "ok", result
+    assert mocked.call_count == 2, mocked.call_count
+    assert [row["source_text"] for row in result["delete_ranges"]] == [
+        "疫情",
+        "疫情的到来让每个人都措不",
+    ], result
+    assert result["validation"]["semantic_risk_repairs"] == 0, result
+    assert not result["validation"]["semantic_risk_fallbacks"], result
+    assert result["validation"]["rejected_risky_deletions"] == 0, result
+    assert {
+        row["code"] for row in result["validation"]["semantic_risk_warnings"]
+    } == {"deletion_crosses_strong_pause"}, result
+    assert [row["display_text"] for row in result["captions"]] == [
+        "疫情的到来让每个人都",
+        "措不及防",
+    ], result
+    assert [row["stage"] for row in result["debug_request"]["stages"][:2]] == [
+        "Pro · 语义编辑",
+        "Flash · 最终字幕断句",
+    ], result
+
+
+def check_cached_semantic_text_rebinds_to_current_token_ids() -> None:
+    first_tokens = _tokens(["前", "错", "误", "正", "确", "后"])
+    second_tokens = [dict(token) for token in first_tokens]
+    for index, token in enumerate(second_tokens, start=1):
+        token["id"] = f"u0002-w{index:04d}"
+    style = _analysis_style()
+    layout = build_layout_capacity(style, 1920, 1080)
+    semantic = "@M0001 前[-错误-]正确后"
+    with tempfile.TemporaryDirectory(prefix="ai-cutting-semantic-cache-") as tmp:
+        with patch(
+            "llm_analysis.call_markdown_model",
+            side_effect=[
+                (semantic, _trace("语义编辑", semantic)),
+                ("NO_BREAK", _trace("字幕断句", "NO_BREAK")),
+            ],
+        ):
+            first = analyze_transcript(
+                first_tokens,
+                base_url="https://example.invalid/v1",
+                model="deepseek-v4-flash",
+                api_key="test-key",
+                timeout=1,
+                cache_dir=tmp,
+                layout=layout,
+                style=style,
+                width=1920,
+                height=1080,
+                fast_model="deepseek-v4-flash",
+                reasoning_model="deepseek-v4-pro",
+                protocol="anchored-markdown-v2",
+                include_debug=True,
+            )
+        assert first["delete_ranges"][0]["token_ids"] == [
+            "u0001-w0002",
+            "u0001-w0003",
+        ], first
+        with patch(
+            "llm_analysis.call_markdown_model",
+            return_value=("NO_BREAK", _trace("字幕断句", "NO_BREAK")),
+        ) as second_call:
+            second = analyze_transcript(
+                second_tokens,
+                base_url="https://example.invalid/v1",
+                model="deepseek-v4-flash",
+                api_key="test-key",
+                timeout=1,
+                cache_dir=tmp,
+                layout=layout,
+                style=style,
+                width=1920,
+                height=1080,
+                fast_model="deepseek-v4-flash",
+                reasoning_model="deepseek-v4-pro",
+                protocol="anchored-markdown-v2",
+                include_debug=True,
+            )
+        assert second_call.call_count == 1, second_call.call_count
+        assert second["delete_ranges"][0]["source_indices"] == [1, 2], second
+        assert second["delete_ranges"][0]["source_text"] == "错误", second
+        assert second["delete_ranges"][0]["token_ids"] == [
+            "u0002-w0002",
+            "u0002-w0003",
+        ], second
+        segment = TimingSegment(
+            start=0.0,
+            end=float(second_tokens[-1]["end"]),
+            text="前错误正确后",
+            tokens=tuple(second_tokens),
+        )
+        _, removed_ids = _ai_removal_segments([segment], second, "standard")
+        assert removed_ids == {"u0002-w0002", "u0002-w0003"}, second
+
+
+def check_delete_compiler_rejects_cross_run_token_ids() -> None:
+    tokens = _tokens(["上", "了", "我", "们"])
+    segment = TimingSegment(
+        start=0.0,
+        end=float(tokens[-1]["end"]),
+        text="上了我们",
+        tokens=tuple(tokens),
+    )
+    analysis = {
+        "pipeline_version": "anchored-markdown-v2",
+        "delete_ranges": [
+            {
+                "source_indices": [0, 1],
+                "source_text": "上了",
+                "token_ids": [tokens[2]["id"], tokens[3]["id"]],
+                "type": "ai_deletion",
+            }
+        ],
+    }
+    removed, removed_ids = _ai_removal_segments([segment], analysis, "standard")
+    assert removed == [], removed
+    assert removed_ids == set(), removed_ids
+    assert analysis["skipped_delete_ranges"][0]["skip_reason"] == "token_identity_mismatch"
+    assert (
+        analysis["skipped_delete_ranges"][0]["identity_error"]
+        == "token_ids_do_not_match_source_indices"
+    )
+
+
+def check_caption_overflow_becomes_one_global_ai_repair() -> None:
+    pieces = list("一二三四五六七八九十甲乙丙丁戊己庚辛壬癸子丑寅卯辰巳午未申酉")
     tokens = _tokens(pieces)
     style = _analysis_style()
     layout = build_layout_capacity(style, 1920, 1080)
     semantic = "@M0001 " + "".join(pieces)
-    overflow = "B3"
-    repaired = "B3\nB9"
+    overflow = "B3\nB18"
     responses = [
         (semantic, _trace("语义编辑", semantic)),
         (overflow, _trace("字幕断句", overflow)),
-        (repaired, _trace("字幕断句结构修复", repaired)),
     ]
     with (
         patch("llm_analysis.call_markdown_model", side_effect=responses) as mocked,
+        patch(
+            "caption_planner._call_json_with_retry",
+            side_effect=_choose_batched_caption_candidates([
+                ["一二三", "四五六七八九", "十甲乙丙丁戊"],
+                ["己庚辛壬癸子", "丑寅卯辰巳午", "未申酉"],
+            ]),
+        ) as batched,
         patch(
             "llm_analysis._lexical_protected_breaks",
             return_value=(set(), "test"),
@@ -435,27 +759,31 @@ def check_caption_overflow_is_returned_to_ai_not_locally_split() -> None:
             include_debug=True,
         )
     assert result["status"] == "ok", result
-    assert mocked.call_count == 3, mocked.call_count
+    assert mocked.call_count == 2, mocked.call_count
+    batched.assert_called_once()
     assert result["api_calls"] == 3, result
-    assert [row["display_text"] for row in result["captions"]] == [
-        "一二三",
-        "四五六七八九",
-        "十甲乙丙丁戊",
-    ], result
+    assert all(
+        len(str(row["display_text"])) <= 11
+        and float(row["width_px"]) <= float(layout["hard_width_px"]) + 0.5
+        for row in result["captions"]
+    ), result
     assert result["layout_decision"]["source"] == "anchored_markdown_ai_boundaries", result
     assert result["validation"]["local_boundary_repairs"] == 0, result
-    assert result["decision_traces"][1]["structure_repair_count"] == 1, result
+    assert result["validation"]["global_boundary_repairs"] == 0, result
+    assert result["validation"]["batched_boundary_repairs"] >= 1, result
+    assert result["validation"]["global_boundary_issue_count"] == 2, result
+    assert result["decision_traces"][1].get("structure_repair_count", 0) == 0, result
     assert mocked.call_args_list[1].kwargs.get("model") == "deepseek-v4-flash"
     assert mocked.call_args_list[1].kwargs.get("reasoning_effort") == "disabled"
-    repair_source = str(mocked.call_args_list[2].kwargs.get("source_text") or "")
-    assert "只返回需要新增的 B 编号" in repair_source, repair_source
-    assert "[B4、B5、B6、B7、B8、B9、B10、B11、B12、B13、B14]" in repair_source, repair_source
-    assert "语义最自然的编号" in repair_source, repair_source
-    assert "禁止按字数平均切分" in repair_source, repair_source
-    assert mocked.call_args_list[2].kwargs.get("reasoning_effort") == "medium"
-    assert result["decision_traces"][1]["repair_mode"] == "additional_boundaries", result
-    assert result["decision_traces"][1]["repair_additions"] == ["B9"], result
-    assert result["decision_traces"][1]["repair_repeated_existing_ids"] == ["B3"], result
+    repair_source = batched.call_args.kwargs["user_payload"]["source"]
+    assert any(
+        "R0002-split" in task["repair_ids"]
+        for task in repair_source["tasks"]
+    ), repair_source
+    assert repair_source["full_transcript"], repair_source
+    assert result["debug_request"]["stages"][2]["stage"].startswith(
+        "Flash · 全片问题批量重选"
+    )
 
 
 def check_caption_rewrite_is_rejected_then_repaired_with_boundary_id() -> None:
@@ -495,10 +823,154 @@ def check_caption_rewrite_is_rejected_then_repaired_with_boundary_id() -> None:
     trace = result["decision_traces"][1]
     assert trace["structure_repair_count"] == 1, trace
     assert "只允许返回边界编号" in trace["structure_repair_reasons"][0], trace
+    assert result["validation"]["boundary_source"] == "ai_global_validation_retry", result
+    assert result["validation"]["local_boundary_repairs"] == 0, result
+
+
+def check_dangling_caption_boundary_is_repaired_globally() -> None:
+    pieces = ["让", "AI", "彻底", "的", "搞懂", "你的", "业务"]
+    tokens = _tokens(pieces)
+    style = _analysis_style()
+    layout = build_layout_capacity(style, 1920, 1080)
+    semantic = "@M0001 " + "".join(pieces)
+    responses = [
+        (semantic, _trace("语义编辑", semantic)),
+        ("B4", _trace("字幕断句", "B4")),
+    ]
+    with (
+        patch("llm_analysis.call_markdown_model", side_effect=responses) as mocked,
+        patch(
+            "caption_planner._call_json_with_retry",
+            side_effect=_choose_batched_caption_candidates(
+                [["让AI彻底的搞懂", "你的业务"]]
+            ),
+        ) as batched,
+    ):
+        result = analyze_transcript(
+            tokens,
+            base_url="https://example.invalid/v1",
+            model="deepseek-v4-flash",
+            api_key="test-key",
+            timeout=1,
+            layout=layout,
+            style=style,
+            width=1920,
+            height=1080,
+            fast_model="deepseek-v4-flash",
+            reasoning_model="deepseek-v4-pro",
+            protocol="anchored-markdown-v2",
+            include_debug=True,
+        )
+    assert result["status"] == "ok", result
+    assert mocked.call_count == 2, mocked.call_count
+    batched.assert_called_once()
+    assert [row["display_text"] for row in result["captions"]] == [
+        "让AI彻底的搞懂",
+        "你的业务",
+    ], result
+    repair_source = batched.call_args.kwargs["user_payload"]["source"]
+    assert "dangling_function" in json.dumps(repair_source, ensure_ascii=False)
+    assert "让AI彻底的" in json.dumps(repair_source, ensure_ascii=False)
+    assert result["validation"]["local_boundary_repairs"] == 0, result
+    assert result["validation"]["global_boundary_repairs"] == 0, result
+    assert result["validation"]["batched_boundary_repairs"] == 1, result
     assert (
         result["validation"]["boundary_source"]
-        == "ai_selected_from_word_safe_candidates"
+        == "ai_batched_validation_repair"
     ), result
+    global_debug_stage = result["debug_request"]["stages"][2]
+    assert global_debug_stage["stage"].startswith("Flash · 全片问题批量重选")
+    assert "让AI彻底的" in global_debug_stage["user_message"]
+
+
+def check_dependent_caption_head_is_rejected_with_nearby_vetoes() -> None:
+    pieces = list("你的工厂你的服务告诉AI")
+    tokens = _tokens(pieces)
+    style = _analysis_style()
+    layout = build_layout_capacity(style, 1920, 1080)
+    semantic = "@M0001 " + "".join(pieces)
+    responses = [
+        (semantic, _trace("语义编辑", semantic)),
+        ("B6", _trace("字幕断句", "B6")),
+    ]
+    with (
+        patch("llm_analysis.call_markdown_model", side_effect=responses) as mocked,
+        patch(
+            "caption_planner._call_json_with_retry",
+            side_effect=_choose_batched_caption_candidates(
+                [["你的工厂", "你的服务告诉AI"]]
+            ),
+        ) as batched,
+        patch(
+            "llm_analysis._lexical_protected_breaks",
+            return_value=(set(), "test"),
+        ),
+    ):
+        result = analyze_transcript(
+            tokens,
+            base_url="https://example.invalid/v1",
+            model="deepseek-v4-flash",
+            api_key="test-key",
+            timeout=1,
+            layout=layout,
+            style=style,
+            width=1920,
+            height=1080,
+            fast_model="deepseek-v4-flash",
+            reasoning_model="deepseek-v4-pro",
+            protocol="anchored-markdown-v2",
+            include_debug=True,
+        )
+    assert result["status"] == "ok", result
+    assert [row["display_text"] for row in result["captions"]] == [
+        "你的工厂",
+        "你的服务告诉AI",
+    ], result
+    assert mocked.call_count == 2, mocked.call_count
+    batched.assert_called_once()
+    repair_source = json.dumps(
+        batched.call_args.kwargs["user_payload"]["source"],
+        ensure_ascii=False,
+    )
+    assert "你的工厂你的" in repair_source
+    assert "服务告诉AI" in repair_source
+    assert result["validation"]["local_boundary_repairs"] == 0, result
+    assert result["validation"]["global_boundary_repairs"] == 0, result
+    assert result["validation"]["batched_boundary_repairs"] == 1, result
+
+
+def check_closed_de_word_is_not_rejected_by_deterministic_guard() -> None:
+    pieces = ["这", "次", "调整", "的", "目的", "是", "帮助", "客户"]
+    tokens = _tokens(pieces)
+    style = _analysis_style()
+    layout = build_layout_capacity(style, 1920, 1080)
+    semantic = "@M0001 " + "".join(pieces)
+    responses = [
+        (semantic, _trace("语义编辑", semantic)),
+        ("B5", _trace("字幕断句", "B5")),
+    ]
+    with patch("llm_analysis.call_markdown_model", side_effect=responses) as mocked:
+        result = analyze_transcript(
+            tokens,
+            base_url="https://example.invalid/v1",
+            model="deepseek-v4-flash",
+            api_key="test-key",
+            timeout=1,
+            layout=layout,
+            style=style,
+            width=1920,
+            height=1080,
+            fast_model="deepseek-v4-flash",
+            reasoning_model="deepseek-v4-pro",
+            protocol="anchored-markdown-v2",
+            include_debug=True,
+        )
+    assert result["status"] == "ok", result
+    assert mocked.call_count == 2, mocked.call_count
+    assert [row["display_text"] for row in result["captions"]] == [
+        "这次调整的目的",
+        "是帮助客户",
+    ], result
     assert result["validation"]["local_boundary_repairs"] == 0, result
 
 
@@ -512,11 +984,19 @@ def main() -> int:
     check_anchor_relocation_is_lossless()
     check_caption_boundaries()
     check_boundary_id_protocol_is_immutable()
+    check_caption_prompt_is_context_first_without_syntax_deadlock()
+    check_semantic_prompt_keeps_last_successful_repeat()
     check_empty_caption_response_retries_without_thinking()
     check_empty_response_error_identifies_stage()
     check_semantic_format_failure_is_repaired_by_ai_then_executed()
-    check_caption_overflow_is_returned_to_ai_not_locally_split()
+    check_semantic_warning_never_vetoes_exact_pro_deletion()
+    check_cached_semantic_text_rebinds_to_current_token_ids()
+    check_delete_compiler_rejects_cross_run_token_ids()
+    check_caption_overflow_becomes_one_global_ai_repair()
     check_caption_rewrite_is_rejected_then_repaired_with_boundary_id()
+    check_dangling_caption_boundary_is_repaired_globally()
+    check_dependent_caption_head_is_rejected_with_nearby_vetoes()
+    check_closed_de_word_is_not_rejected_by_deterministic_guard()
     print("Anchored Markdown edit checks passed.")
     return 0
 

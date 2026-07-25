@@ -24,6 +24,8 @@ from anchored_edit_plan import (
     normalize_anchored_plan,
 )
 from caption_planner import (
+    CAPTION_SEQUENCE_BATCH_REPAIR_PROMPT,
+    CAPTION_SEQUENCE_BATCH_REPAIR_VERSION,
     CAPTION_WINDOW_PROMPT_VERSION,
     CAPTION_WINDOW_VERSION,
     apply_caption_sequence_repairs,
@@ -31,16 +33,22 @@ from caption_planner import (
     merge_caption_plans,
     plan_caption_windows,
     repair_caption_sequence,
+    repair_caption_sequence_batch,
 )
 from markdown_edit import (
     CAPTION_MARKDOWN_PROMPT,
     MARKDOWN_CAPTION_PROMPT_VERSION,
     MARKDOWN_PROTOCOL_VERSION,
     MARKDOWN_SEMANTIC_PROMPT_VERSION,
+    MARKDOWN_TOKEN_BINDING_VERSION,
+    SEMANTIC_LINE_CAPACITY_SLACK,
+    SEMANTIC_LINE_SPLIT_PAUSE_MS,
+    SEMANTIC_PAUSE_MARKER_MS,
     SEMANTIC_MARKDOWN_PROMPT,
     build_caption_boundary_source,
     build_markdown_lines,
     call_markdown_model,
+    detect_semantic_markup_risks,
     markdown_source,
     parse_caption_boundary_ids,
     parse_semantic_markdown,
@@ -593,6 +601,7 @@ def build_holistic_request(
                 "end": round(float(token.get("end", 0)), 3),
                 "pause_after": round(max(0.0, next_start - float(token.get("end", 0))), 3),
                 "timing_source": token.get("timing_source", "unknown"),
+                "prosody_after": token.get("prosody_after") or {},
             }
         )
     layout_payload = dict(layout or {})
@@ -621,6 +630,7 @@ def build_holistic_request(
             "i": index,
             "text": text_value,
             "pause_after_ms": round(float(token.get("pause_after", 0)) * 1000),
+            "prosody_after": token.get("prosody_after") or {},
             "width_units": round(width_units, 2),
             "utterance_break_after": bool(
                 index + 1 == len(compact_tokens)
@@ -944,6 +954,7 @@ def _merge_markdown_stage_trace(
     repair: dict[str, Any],
     *,
     repair_reason: str,
+    repair_category: str = "structure",
 ) -> dict[str, Any]:
     initial_usage = initial.get("usage") if isinstance(initial.get("usage"), dict) else {}
     repair_usage = repair.get("usage") if isinstance(repair.get("usage"), dict) else {}
@@ -958,7 +969,7 @@ def _merge_markdown_stage_trace(
             for row in list(repair.get("request_attempts") or [])
         ],
     ]
-    return {
+    merged = {
         **initial,
         "raw_response": str(repair.get("raw_response") or ""),
         "finish_reason": str(repair.get("finish_reason") or ""),
@@ -970,12 +981,24 @@ def _merge_markdown_stage_trace(
         "request_attempts": attempts,
         "empty_response_retries": int(initial.get("empty_response_retries") or 0)
         + int(repair.get("empty_response_retries") or 0),
-        "structure_repair_count": int(initial.get("structure_repair_count") or 0) + 1,
-        "structure_repair_reasons": [
+    }
+    if repair_category == "semantic_risk":
+        merged["semantic_risk_repair_count"] = int(
+            initial.get("semantic_risk_repair_count") or 0
+        ) + 1
+        merged["semantic_risk_repair_reasons"] = [
+            *list(initial.get("semantic_risk_repair_reasons") or []),
+            repair_reason,
+        ]
+    else:
+        merged["structure_repair_count"] = int(
+            initial.get("structure_repair_count") or 0
+        ) + 1
+        merged["structure_repair_reasons"] = [
             *list(initial.get("structure_repair_reasons") or []),
             repair_reason,
-        ],
-    }
+        ]
+    return merged
 
 
 def _markdown_structure_repair_source(
@@ -985,7 +1008,7 @@ def _markdown_structure_repair_source(
     errors: list[str],
     stage: str,
 ) -> str:
-    error_text = "\n".join(f"- {item}" for item in errors[:20])
+    error_text = "\n".join(f"- {item}" for item in errors)
     return (
         f"上一次{stage}输出无法被程序精确执行。程序不会猜测、补写或改动你的决定。\n"
         "请根据错误重新返回完整的全部锚点行；不要只返回出错行，不要解释。\n"
@@ -1001,11 +1024,11 @@ def _caption_boundary_repair_source(
     previous_response: str,
     errors: list[str],
 ) -> str:
-    error_text = "\n".join(f"- {item}" for item in errors[:20])
+    error_text = "\n".join(f"- {item}" for item in errors)
     return (
-        "上一次字幕边界编号无法被程序精确执行。程序不会猜测、补写、排序或改变你的断句决定。\n"
-        "你必须修改上一次编号列表，不能原样返回。每个超限字幕的错误信息都给出了其内部允许新增的 B 编号；"
-        "请从中选择语义最自然的边界。\n"
+        "上一次字幕边界编号没有通过确定性检查。程序不会猜测、补写、排序或替你决定断句。\n"
+        "你必须重新阅读完整上下文，删除造成错误的旧边界，并在附近选择更自然的合法 B 编号；"
+        "不能原样返回，也不能只在坏边界旁边机械加点。\n"
         "重新阅读完整原文，只返回修复后的完整边界编号列表，每行一个；不要返回原文、JSON或解释。\n"
         f"错误：\n{error_text}\n\n"
         f"上一次输出：\n{previous_response}\n\n"
@@ -1019,7 +1042,7 @@ def _caption_boundary_addition_source(
     previous_response: str,
     errors: list[str],
 ) -> str:
-    error_text = "\n".join(f"- {item}" for item in errors[:20])
+    error_text = "\n".join(f"- {item}" for item in errors)
     return (
         "第一次字幕规划已经保留，不要重写完整列表。现在只修复超限字幕。\n"
         "每条错误都给出了该字幕内部允许新增的 B 编号；你必须为每条错误选择一个或多个语义最自然的编号，"
@@ -1035,6 +1058,129 @@ def _caption_boundary_addition_source(
     )
 
 
+class _CaptionBoundaryConstraintError(ValueError):
+    def __init__(
+        self,
+        message: str,
+        *,
+        repair_mode: str,
+        rejected_boundary_ids: set[str] | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.repair_mode = repair_mode
+        self.rejected_boundary_ids = set(rejected_boundary_ids or set())
+
+
+def _without_caption_boundary_ids(source: str, boundary_ids: set[str]) -> str:
+    result = str(source or "")
+    for boundary_id in sorted(boundary_ids, key=len, reverse=True):
+        result = re.sub(
+            rf"<{re.escape(boundary_id)}(?:\|[^>]*)?>",
+            "",
+            result,
+        )
+    return result
+
+
+def _has_dependent_caption_head(text: str) -> bool:
+    stripped = text.strip()
+    if not stripped or stripped[0] not in {"的", "地", "得"}:
+        return False
+    try:
+        first_word = next(
+            (
+                word
+                for word, char_start, _char_end in _jieba_tokenizer().tokenize(
+                    stripped,
+                    mode="default",
+                    HMM=False,
+                )
+                if int(char_start) == 0 and word.strip()
+            ),
+            "",
+        )
+        if len(first_word.strip()) > 1:
+            return False
+    except (ImportError, OSError, StopIteration, ValueError):
+        if stripped.startswith(
+            ("的确", "的士", "地方", "地处", "地面", "地下", "地上", "地图", "地理",
+             "得到", "得出", "得以", "得知", "得益", "得分")
+        ):
+            return False
+    return True
+
+
+def _obvious_boundary_dependency_reason(
+    tokens: list[dict[str, Any]],
+    after_i: int,
+) -> str:
+    if after_i < 0 or after_i + 1 >= len(tokens):
+        return ""
+    left_context = "".join(
+        str(token.get("text") or "")
+        for token in tokens[max(0, after_i - 12) : after_i + 1]
+    ).strip()
+    right_context = "".join(
+        str(token.get("text") or "")
+        for token in tokens[after_i + 1 : min(len(tokens), after_i + 14)]
+    ).strip()
+    if (
+        _is_modal_ba_boundary(left_context, right_context)
+        or _is_adverbial_ba_boundary(left_context, right_context)
+    ):
+        return ""
+    if _has_open_dependency_tail(left_context):
+        return f"上一条以开放成分“{left_context}”结束"
+    if _has_dependent_caption_head(right_context):
+        return f"下一条以依附助词“{right_context[:1]}”开始"
+    return ""
+
+
+def _obvious_caption_boundary_errors(
+    captions: list[dict[str, Any]],
+    tokens: list[dict[str, Any]],
+) -> tuple[list[str], set[str]]:
+    """Reject only structurally open boundaries; never create or move one.
+
+    The helper deliberately reuses the conservative dependency detector from
+    the legacy compiler. It recognizes closed words such as “目的/当地/彻底”
+    and common nominalized forms, so a final “的/地/得” is not rejected merely
+    by its last character.
+    """
+    errors: list[str] = []
+    rejected_boundary_ids: set[str] = set()
+    for caption_index, (left, right) in enumerate(
+        zip(captions, captions[1:], strict=False),
+        start=1,
+    ):
+        left_text = str(left.get("display_text") or left.get("text") or "").strip()
+        right_text = str(right.get("display_text") or right.get("text") or "").strip()
+        if not left_text or not right_text:
+            continue
+        source_indices = left.get("source_indices") or []
+        after_i = int(source_indices[-1]) if source_indices else -1
+        reason = _obvious_boundary_dependency_reason(tokens, after_i)
+        if not reason:
+            continue
+        boundary_id = f"B{after_i + 1}" if after_i >= 0 else "未知边界"
+        nearby_invalid = [
+            f"B{candidate + 1}"
+            for candidate in range(
+                max(0, after_i - 4),
+                min(len(tokens) - 1, after_i + 5),
+            )
+            if _obvious_boundary_dependency_reason(tokens, candidate)
+        ]
+        nearby_text = "、".join(nearby_invalid)
+        rejected_boundary_ids.update(nearby_invalid)
+        errors.append(
+            f"captions[{caption_index}] 在 {boundary_id} 断开后结构不完整：{reason}；"
+            f"当前两条为“{left_text}｜{right_text}”；"
+            f"附近确定不可选边界为 [{nearby_text}]，必须避开这些边界并结合完整上下文重新选择"
+        )
+    return errors, rejected_boundary_ids
+
+
 def _materialize_exact_markdown_captions(
     caption_ends: list[int],
     tokens: list[dict[str, Any]],
@@ -1044,6 +1190,8 @@ def _materialize_exact_markdown_captions(
     width: int | None,
     height: int | None,
     forbidden_after_indices: set[int] | None = None,
+    reject_obvious_boundary_errors: bool = True,
+    allow_constraint_draft: bool = False,
 ) -> dict[str, Any]:
     """Execute AI caption boundaries without adding, moving, or ranking them locally."""
     if not tokens:
@@ -1131,8 +1279,25 @@ def _materialize_exact_markdown_captions(
         start_i = end_i + 1
     if start_i != len(tokens):
         raise ValueError("字幕断句没有完整覆盖全部保留 token")
-    if constraint_errors:
-        raise ValueError("；".join(constraint_errors))
+    boundary_errors: list[str] = []
+    rejected_boundary_ids: set[str] = set()
+    if reject_obvious_boundary_errors:
+        boundary_errors, rejected_boundary_ids = _obvious_caption_boundary_errors(
+            captions,
+            tokens,
+        )
+    if boundary_errors:
+        all_errors = [*boundary_errors, *constraint_errors]
+        raise _CaptionBoundaryConstraintError(
+            "；".join(all_errors),
+            repair_mode="complete_replacement",
+            rejected_boundary_ids=rejected_boundary_ids,
+        )
+    if constraint_errors and not allow_constraint_draft:
+        raise _CaptionBoundaryConstraintError(
+            "；".join(constraint_errors),
+            repair_mode="additional_boundaries",
+        )
 
     semantic_breaks = [
         {
@@ -1144,14 +1309,28 @@ def _materialize_exact_markdown_captions(
         for end_i in normalized[:-1]
     ]
     validation = {
-        "valid": True,
-        "errors": [],
+        "valid": not constraint_errors,
+        "errors": list(constraint_errors),
         "checked_tokens": len(tokens),
         "caption_coverage": 1.0,
         "caption_token_count": len(tokens),
         "deleted_token_count": 0,
-        "pixel_overflows": 0,
-        "character_overflows": 0,
+        "pixel_overflows": sum(
+            int(
+                hard_width
+                and float(caption.get("width_px") or 0) > hard_width + 0.5
+            )
+            for caption in captions
+        ),
+        "character_overflows": sum(
+            int(
+                visible_caption_character_count(
+                    str(caption.get("display_text") or "")
+                )
+                > MAX_AUTO_CAPTION_CHARACTERS
+            )
+            for caption in captions
+        ),
         "hard_max_characters": MAX_AUTO_CAPTION_CHARACTERS,
         "layout_capacity": layout,
         "caption_text_source": "local_token_reconstruction",
@@ -1188,6 +1367,7 @@ def _materialize_exact_markdown_captions(
         },
         "validation": validation,
         "warnings": [],
+        "draft_constraint_errors": list(constraint_errors),
     }
 
 
@@ -1210,16 +1390,19 @@ def _analyze_anchored_markdown(
     started = time.perf_counter()
     semantic_trace: dict[str, Any] = {}
     caption_trace: dict[str, Any] = {}
+    semantic_risks_initial: list[dict[str, Any]] = []
     try:
         semantic_lines = build_markdown_lines(
             tokens,
             prefix="M",
             max_characters=120,
-            pause_marker_ms=80,
+            pause_marker_ms=SEMANTIC_PAUSE_MARKER_MS,
             split_on_utterance=False,
             split_on_long_pause=True,
-            pause_split_ms=300,
+            pause_split_ms=SEMANTIC_LINE_SPLIT_PAUSE_MS,
             min_characters_before_pause_break=48,
+            include_terminal_pause_marker=True,
+            capacity_slack_characters=SEMANTIC_LINE_CAPACITY_SLACK,
         )
         semantic_prompt = str(
             semantic_prompts.get("markdown_semantic") or SEMANTIC_MARKDOWN_PROMPT
@@ -1236,10 +1419,12 @@ def _analyze_anchored_markdown(
         cached_semantic = _read_cache(cache_dir, semantic_cache_key)
         if cached_semantic is not None:
             semantic_raw = str(cached_semantic.get("raw_response") or "")
-            semantic_markup = (
-                cached_semantic.get("semantic_markup")
-                if isinstance(cached_semantic.get("semantic_markup"), dict)
-                else parse_semantic_markdown(semantic_raw, semantic_lines, tokens)
+            # Parsed operations contain task-local token IDs. The same spoken
+            # text can receive different utterance IDs on another ASR run, so
+            # only the model's anchored text response is reusable. Rebind it
+            # against the current immutable token list on every cache hit.
+            semantic_markup = parse_semantic_markdown(
+                semantic_raw, semantic_lines, tokens
             )
             semantic_trace = {
                 "stage": "语义编辑",
@@ -1307,6 +1492,14 @@ def _analyze_anchored_markdown(
                 for row in semantic_failures[:8]
             )
             raise ValueError(f"语义编辑格式修复后仍无法精确执行：{details}")
+        semantic_risks_initial = detect_semantic_markup_risks(
+            semantic_markup, tokens
+        )
+        # Local heuristics can describe suspicious shapes for diagnostics, but
+        # they do not understand the spoken meaning. Once Pro returns a
+        # structurally exact token edit, deterministic code must not rejudge or
+        # roll it back merely because the span crosses a pause or resembles a
+        # protected pattern.
         if cached_semantic is None:
             _write_cache(
                 cache_dir,
@@ -1314,7 +1507,6 @@ def _analyze_anchored_markdown(
                 {
                     "status": "ok",
                     "raw_response": semantic_raw,
-                    "semantic_markup": semantic_markup,
                     "prompt_version": MARKDOWN_SEMANTIC_PROMPT_VERSION,
                     "model": reasoning_model or fast_model,
                 },
@@ -1379,8 +1571,18 @@ def _analyze_anchored_markdown(
             empty_retries=1,
         )
 
-        def parse_caption_response(raw: str) -> dict[str, Any]:
-            markup = parse_caption_boundary_ids(raw, caption_boundary_map)
+        def parse_caption_response(
+            raw: str,
+            allowed_boundary_map: dict[str, int] | None = None,
+        ) -> dict[str, Any]:
+            markup = parse_caption_boundary_ids(
+                raw,
+                (
+                    caption_boundary_map
+                    if allowed_boundary_map is None
+                    else allowed_boundary_map
+                ),
+            )
             line_failures = list(markup.get("line_failures") or [])
             if line_failures:
                 details = "；".join(
@@ -1400,29 +1602,58 @@ def _analyze_anchored_markdown(
                 width=width,
                 height=height,
                 forbidden_after_indices=protected_caption_breaks,
+                # The first Flash pass is a draft. Obvious semantic boundary
+                # risks are repaired below with a small context-rich request;
+                # rerunning the entire transcript made long videos less stable.
+                reject_obvious_boundary_errors=False,
+                # Length and pixel violations are materialized as a draft and
+                # converted into scoped repair tasks below. They must not
+                # trigger another whole-transcript boundary response.
+                allow_constraint_draft=True,
             )
 
         caption_first_error = ""
+        caption_global_repair_debugs: list[str] = []
+        caption_global_repair_count = 0
         caption_markup: dict[str, Any] | None = None
         try:
             caption_markup = parse_caption_response(caption_raw)
             caption_result = materialize_caption_response(caption_markup)
         except ValueError as exc:
             caption_first_error = str(exc)
-            addition_mode = caption_markup is not None
+            addition_mode = (
+                isinstance(exc, _CaptionBoundaryConstraintError)
+                and exc.repair_mode == "additional_boundaries"
+            )
+            rejected_boundary_ids = (
+                set(exc.rejected_boundary_ids)
+                if isinstance(exc, _CaptionBoundaryConstraintError)
+                else set()
+            )
+            repair_boundary_map = {
+                boundary_id: token_index
+                for boundary_id, token_index in caption_boundary_map.items()
+                if boundary_id not in rejected_boundary_ids
+            }
+            repair_original_source = _without_caption_boundary_ids(
+                caption_source,
+                rejected_boundary_ids,
+            )
             caption_repair_source = (
                 _caption_boundary_addition_source(
-                    original_source=caption_source,
+                    original_source=repair_original_source,
                     previous_response=caption_raw,
                     errors=[caption_first_error],
                 )
                 if addition_mode
                 else _caption_boundary_repair_source(
-                    original_source=caption_source,
+                    original_source=repair_original_source,
                     previous_response=caption_raw,
                     errors=[caption_first_error],
                 )
             )
+            caption_global_repair_debugs.append(caption_repair_source)
+            caption_global_repair_count += 1
             repaired_caption_raw, repaired_caption_trace = call_markdown_model(
                 base_url,
                 api_key=api_key,
@@ -1431,7 +1662,7 @@ def _analyze_anchored_markdown(
                 source_text=caption_repair_source,
                 timeout=timeout,
                 reasoning_effort="medium" if addition_mode else "disabled",
-                stage="字幕断句结构修复",
+                stage="全片字幕统一修复",
                 empty_retries=1,
             )
             caption_trace = _merge_markdown_stage_trace(
@@ -1441,7 +1672,10 @@ def _analyze_anchored_markdown(
             )
             caption_raw = repaired_caption_raw
             try:
-                repaired_markup = parse_caption_response(repaired_caption_raw)
+                repaired_markup = parse_caption_response(
+                    repaired_caption_raw,
+                    repair_boundary_map,
+                )
                 if addition_mode and caption_markup is not None:
                     existing_ids = list(caption_markup.get("selected_boundary_ids") or [])
                     repaired_ids = list(
@@ -1473,11 +1707,202 @@ def _analyze_anchored_markdown(
                 else:
                     caption_markup = repaired_markup
                     caption_trace["repair_mode"] = "complete_replacement"
+                    caption_trace["repair_rejected_boundary_ids"] = sorted(
+                        rejected_boundary_ids,
+                        key=lambda boundary_id: caption_boundary_map.get(
+                            boundary_id,
+                            -1,
+                        ),
+                    )
                 caption_result = materialize_caption_response(caption_markup)
             except ValueError as repair_exc:
                 raise ValueError(
                     f"字幕断句修复后仍无法精确执行：{repair_exc}"
                 ) from repair_exc
+
+        sequence_audits: list[dict[str, Any]] = []
+        sequence_repairs: list[dict[str, Any]] = []
+        refined_captions = list(caption_result.get("captions") or [])
+        caption_hard_width = float(
+            (request_input.get("layout") or {}).get("hard_width_px") or 0.0
+        )
+        risk_audit = detect_caption_sequence_risks(
+            caption_tokens,
+            refined_captions,
+            hard_width_px=caption_hard_width,
+        )
+        sequence_audits.append(risk_audit)
+        actionable = list(risk_audit.get("actionable_issues") or [])
+        caption_batch_repair: dict[str, Any] | None = None
+        if actionable:
+            caption_batch_repair = repair_caption_sequence_batch(
+                caption_tokens,
+                refined_captions,
+                actionable,
+                base_url=base_url,
+                api_key=api_key,
+                model=fast_model or reasoning_model,
+                timeout=min(timeout, 120.0),
+                reasoning_effort="disabled",
+                layout=request_input.get("layout") or {},
+                style=style,
+                width=width,
+                height=height,
+            )
+            sequence_repairs.append(caption_batch_repair)
+            if caption_batch_repair.get("failures"):
+                raise ValueError(
+                    "批量字幕修复失败："
+                    + str(caption_batch_repair["failures"][:3])
+                )
+            refined_captions = apply_caption_sequence_repairs(
+                caption_tokens,
+                refined_captions,
+                caption_batch_repair,
+                layout=request_input.get("layout") or {},
+                style=style,
+                width=width,
+                height=height,
+            )
+            risk_audit = detect_caption_sequence_risks(
+                caption_tokens,
+                refined_captions,
+                hard_width_px=caption_hard_width,
+            )
+            sequence_audits.append(risk_audit)
+            remaining_issues = list(risk_audit.get("actionable_issues") or [])
+            if remaining_issues:
+                first_issue = remaining_issues[0]
+                raise ValueError(
+                    "批量字幕修复后仍不合格："
+                    f"{first_issue.get('left', '')}｜{first_issue.get('right', '')}"
+                )
+            caption_result["captions"] = refined_captions
+            caption_result["final_sentences"] = [
+                dict(row) for row in refined_captions
+            ]
+            caption_result["semantic_breaks"] = [
+                {
+                    "after_i": int(row.get("source_indices", [0, 0])[-1]),
+                    "confidence": 1.0,
+                    "reason": "Flash 全片批量候选选择",
+                }
+                for row in refined_captions[:-1]
+            ]
+            caption_result.setdefault("validation", {}).update({
+                "local_boundary_repairs": 0,
+                "global_boundary_repairs": 0,
+                "batched_boundary_repairs": len(
+                    caption_batch_repair.get("repairs") or []
+                ),
+                "global_boundary_issue_count": len(actionable),
+                "boundary_source": "ai_batched_validation_repair",
+            })
+            actionable = []
+        global_issue_count = 0
+        while actionable and caption_global_repair_count < 2:
+            global_issue_count += len(actionable)
+            issue_errors = [
+                (
+                    f"{issue.get('repair_id') or '字幕问题'}："
+                    f"{issue.get('reason') or issue.get('category') or '边界不合格'}；"
+                    f"当前={issue.get('left', '')}"
+                    + (
+                        f"｜{issue.get('right', '')}"
+                        if issue.get("right")
+                        else ""
+                    )
+                )
+                for issue in actionable
+            ]
+            caption_first_error = "；".join(issue_errors)
+            caption_global_repair_debug = _caption_boundary_repair_source(
+                original_source=caption_source,
+                previous_response=caption_raw,
+                errors=issue_errors,
+            )
+            caption_global_repair_debugs.append(caption_global_repair_debug)
+            repaired_caption_raw, repaired_caption_trace = call_markdown_model(
+                base_url,
+                api_key=api_key,
+                model=fast_model or reasoning_model,
+                system_prompt=caption_prompt,
+                source_text=caption_global_repair_debug,
+                timeout=timeout,
+                reasoning_effort="disabled",
+                stage="全片字幕统一修复",
+                empty_retries=1,
+            )
+            caption_trace = _merge_markdown_stage_trace(
+                caption_trace,
+                repaired_caption_trace,
+                repair_reason=caption_first_error,
+                repair_category="global_caption_validation",
+            )
+            caption_global_repair_count += 1
+            caption_raw = repaired_caption_raw
+            try:
+                caption_markup = parse_caption_response(caption_raw)
+                caption_result = materialize_caption_response(caption_markup)
+            except ValueError as repair_exc:
+                raise ValueError(
+                    f"全片字幕统一修复后仍无法精确执行：{repair_exc}"
+                ) from repair_exc
+            refined_captions = list(caption_result.get("captions") or [])
+            sequence_repairs.append(
+                {
+                    "mode": "global_full_replacement",
+                    "issue_count": len(actionable),
+                    "issues": actionable,
+                }
+            )
+            risk_audit = detect_caption_sequence_risks(
+                caption_tokens,
+                refined_captions,
+                hard_width_px=caption_hard_width,
+            )
+            sequence_audits.append(risk_audit)
+            actionable = list(risk_audit.get("actionable_issues") or [])
+
+        if actionable:
+            first_issue = actionable[0]
+            raise ValueError(
+                "全片字幕统一修复两轮后仍不合格："
+                f"{first_issue.get('left', '')}｜{first_issue.get('right', '')}"
+            )
+        if caption_global_repair_count and caption_batch_repair is None:
+            caption_result.setdefault("validation", {}).update(
+                {
+                    "local_boundary_repairs": 0,
+                    "global_boundary_repairs": caption_global_repair_count,
+                    "global_boundary_issue_count": global_issue_count,
+                    "boundary_source": "ai_global_validation_retry",
+                }
+            )
+        caption_result.setdefault("validation", {}).update({
+            "valid": True,
+            "errors": [],
+            "pixel_overflows": 0,
+            "character_overflows": 0,
+        })
+        caption_result["sequence_audits"] = sequence_audits
+        caption_result["sequence_repairs"] = sequence_repairs
+        caption_batch_usage = (
+            caption_batch_repair.get("usage") or {}
+            if caption_batch_repair is not None
+            else {}
+        )
+        caption_usage = {
+            key: int((caption_trace.get("usage") or {}).get(key, 0) or 0)
+            + int(caption_batch_usage.get(key, 0) or 0)
+            for key in ("prompt_tokens", "completion_tokens", "total_tokens")
+        }
+        caption_api_calls = int(caption_trace.get("attempt_count") or 0) + int(
+            (caption_batch_repair or {}).get("api_calls") or 0
+        )
+        caption_latency_ms = int(caption_trace.get("latency_ms") or 0) + int(
+            (caption_batch_repair or {}).get("latency_ms") or 0
+        )
         caption_result.update(
             {
                 "status": "ok",
@@ -1486,14 +1911,14 @@ def _analyze_anchored_markdown(
                 "line_failures": caption_markup.get("line_failures", []),
                 "line_count": caption_markup.get("line_count", 0),
                 "raw_markdown": caption_raw if include_debug else "",
-                "usage": caption_trace.get("usage") or {},
-                "api_calls": int(caption_trace.get("attempt_count") or 0),
-                "attempt_count": int(caption_trace.get("attempt_count") or 0),
+                "usage": caption_usage,
+                "api_calls": caption_api_calls,
+                "attempt_count": caption_api_calls,
                 "structure_repair_count": int(
                     caption_trace.get("structure_repair_count") or 0
                 ),
                 "structure_repair_reason": caption_first_error,
-                "latency_ms": int(caption_trace.get("latency_ms") or 0),
+                "latency_ms": caption_latency_ms,
                 "model": fast_model or reasoning_model,
             }
         )
@@ -1523,6 +1948,10 @@ def _analyze_anchored_markdown(
             "deleted_token_count": len(deleted_ids),
             "retained_token_count": len(retained),
             "line_failures": semantic_failures,
+            "initial_semantic_risks": semantic_risks_initial,
+            "semantic_risk_warnings": semantic_risks_initial,
+            "semantic_risk_fallbacks": [],
+            "rejected_risky_deletions": 0,
         }
         semantic_result = {
             "version": MARKDOWN_PROTOCOL_VERSION,
@@ -1555,6 +1984,9 @@ def _analyze_anchored_markdown(
             "structure_repair_count": int(
                 semantic_trace.get("structure_repair_count") or 0
             ),
+            "semantic_risk_repair_count": int(
+                semantic_trace.get("semantic_risk_repair_count") or 0
+            ),
             "latency_ms": int(semantic_trace.get("latency_ms") or 0),
             "models": {
                 "semantic_markdown": reasoning_model or fast_model,
@@ -1568,7 +2000,7 @@ def _analyze_anchored_markdown(
             }
 
         semantic_usage = semantic_trace.get("usage") or {}
-        caption_usage = caption_trace.get("usage") or {}
+        caption_usage = caption_result.get("usage") or {}
         total_usage = {
             key: int(semantic_usage.get(key, 0) or 0)
             + int(caption_usage.get(key, 0) or 0)
@@ -1596,8 +2028,23 @@ def _analyze_anchored_markdown(
             "local_boundary_repairs": int(
                 caption_validation.get("local_boundary_repairs", 0) or 0
             ),
+            "global_boundary_repairs": int(
+                caption_validation.get("global_boundary_repairs", 0) or 0
+            ),
+            "batched_boundary_repairs": int(
+                caption_validation.get("batched_boundary_repairs", 0) or 0
+            ),
+            "global_boundary_issue_count": int(
+                caption_validation.get("global_boundary_issue_count", 0) or 0
+            ),
             "semantic_line_failures": semantic_failures,
             "caption_line_failures": caption_failures,
+            "semantic_risk_repairs": int(
+                semantic_trace.get("semantic_risk_repair_count") or 0
+            ),
+            "semantic_risk_warnings": semantic_risks_initial,
+            "semantic_risk_fallbacks": [],
+            "rejected_risky_deletions": 0,
         }
         return {
             **caption_result,
@@ -1606,6 +2053,7 @@ def _analyze_anchored_markdown(
             "semantic_schema_version": MARKDOWN_PROTOCOL_VERSION,
             "prompt_version": (
                 f"{MARKDOWN_SEMANTIC_PROMPT_VERSION}+{MARKDOWN_CAPTION_PROMPT_VERSION}"
+                f"+{CAPTION_SEQUENCE_BATCH_REPAIR_VERSION}+{MARKDOWN_TOKEN_BINDING_VERSION}"
             ),
             "semantic_decisions": semantic_result,
             "corrections": corrections,
@@ -1622,12 +2070,17 @@ def _analyze_anchored_markdown(
             "validation": validation,
             "usage": total_usage,
             "api_calls": int(semantic_trace.get("attempt_count") or 0)
-            + int(caption_trace.get("attempt_count") or 0),
+            + caption_api_calls,
             "latency_ms": round((time.perf_counter() - started) * 1000),
             "models": semantic_result["models"],
             "decision_traces": [
                 semantic_trace,
                 caption_trace,
+                *(
+                    list(caption_batch_repair.get("decision_traces") or [])
+                    if caption_batch_repair is not None
+                    else []
+                ),
             ]
             if include_debug
             else [],
@@ -1649,6 +2102,47 @@ def _analyze_anchored_markdown(
                             "thinking": "disabled",
                             "user_message": caption_source,
                         },
+                        *[
+                            {
+                                "order": 3 + repair_index,
+                                "stage": (
+                                    "Flash · 全片字幕统一修复"
+                                    f"（第{repair_index + 1}轮）"
+                                ),
+                                "model": fast_model or reasoning_model,
+                                "thinking": "disabled",
+                                "system_prompt": caption_prompt,
+                                "prompt_version": MARKDOWN_CAPTION_PROMPT_VERSION,
+                                "user_message": repair_source,
+                            }
+                            for repair_index, repair_source in enumerate(
+                                caption_global_repair_debugs
+                            )
+                        ],
+                        *(
+                            [
+                                {
+                                    "order": 3 + len(caption_global_repair_debugs),
+                                    "stage": "Flash · 全片问题批量重选",
+                                    "model": fast_model or reasoning_model,
+                                    "thinking": "disabled",
+                                    "system_prompt": CAPTION_SEQUENCE_BATCH_REPAIR_PROMPT,
+                                    "prompt_version": CAPTION_SEQUENCE_BATCH_REPAIR_VERSION,
+                                    "user_message": json.dumps(
+                                        {
+                                            "version": CAPTION_SEQUENCE_BATCH_REPAIR_VERSION,
+                                            "source": caption_batch_repair.get(
+                                                "request_source"
+                                            )
+                                            or {},
+                                        },
+                                        ensure_ascii=False,
+                                    ),
+                                }
+                            ]
+                            if caption_batch_repair is not None
+                            else []
+                        ),
                     ],
                     "layout_validation": request_input.get("layout") or {},
                 }
@@ -1657,6 +2151,12 @@ def _analyze_anchored_markdown(
             ),
         }
     except Exception as exc:
+        failed_batch_repair = (
+            caption_batch_repair
+            if "caption_batch_repair" in locals()
+            and isinstance(caption_batch_repair, dict)
+            else {}
+        )
         failure_trace = (
             dict(getattr(exc, "trace"))
             if isinstance(getattr(exc, "trace", None), dict)
@@ -1665,6 +2165,7 @@ def _analyze_anchored_markdown(
         usage = {
             key: int((semantic_trace.get("usage") or {}).get(key, 0) or 0)
             + int((caption_trace.get("usage") or {}).get(key, 0) or 0)
+            + int((failed_batch_repair.get("usage") or {}).get(key, 0) or 0)
             + int((failure_trace.get("usage") or {}).get(key, 0) or 0)
             for key in ("prompt_tokens", "completion_tokens", "total_tokens")
         }
@@ -1674,6 +2175,7 @@ def _analyze_anchored_markdown(
             "semantic_schema_version": MARKDOWN_PROTOCOL_VERSION,
             "prompt_version": (
                 f"{MARKDOWN_SEMANTIC_PROMPT_VERSION}+{MARKDOWN_CAPTION_PROMPT_VERSION}"
+                f"+{CAPTION_SEQUENCE_BATCH_REPAIR_VERSION}+{MARKDOWN_TOKEN_BINDING_VERSION}"
             ),
             "quality_status": "blocked",
             "semantic_quality_status": "blocked",
@@ -1682,13 +2184,15 @@ def _analyze_anchored_markdown(
                 int(row.get("attempt_count") or 0)
                 for row in (semantic_trace, caption_trace, failure_trace)
                 if row
-            ),
+            )
+            + int(failed_batch_repair.get("api_calls") or 0),
             "latency_ms": round((time.perf_counter() - started) * 1000),
             "decision_traces": [
                 row
                 for row in (semantic_trace, caption_trace, failure_trace)
                 if row
             ]
+            + list(failed_batch_repair.get("decision_traces") or [])
             if include_debug
             else [],
         }

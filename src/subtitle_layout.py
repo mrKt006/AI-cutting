@@ -318,11 +318,11 @@ def analysis_break_sets(
         str(item.get("after_token_id") or "")
         for key in ("break_hints", "allowed_breaks")
         for item in analysis.get(key, [])
-        if float(item.get("confidence", 0)) >= 0.6 and str(item.get("after_token_id") or "") in token_ids
+        if float(item.get("confidence") or 0) >= 0.6 and str(item.get("after_token_id") or "") in token_ids
     }
     forbidden: set[str] = set()
     for item in analysis.get("forbidden_breaks", []):
-        if float(item.get("confidence", 0)) < 0.7:
+        if float(item.get("confidence") or 0) < 0.7:
             continue
         span_ids = [str(token_id) for token_id in item.get("token_ids", []) if str(token_id) in token_ids]
         if _valid_semantic_span(span_ids, str(item.get("text") or ""), token_by_id, token_position):
