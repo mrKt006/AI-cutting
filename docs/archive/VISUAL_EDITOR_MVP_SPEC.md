@@ -1,5 +1,7 @@
 # AI-cutting 口播精修编辑器 MVP Spec
 
+> 历史方案，不代表当前生产链路。仅用于追溯实验结论。
+
 ## 1. Summary
 
 本 Spec 定义 AI-cutting 的第一版可视化精修编辑器。

@@ -1,116 +1,89 @@
-# AI-cutting MVP
+# AI-cutting
 
-AI-cutting 是一个本地 Web 口播视频剪辑工具。它支持上传一个或多个视频，调用火山引擎 ASR 识别口播内容，生成字幕、封面和成片，并提供一个精修台用于继续调整字幕、标题和时间线片段。
+AI-cutting 是本地运行的中文口播视频自动剪辑工具。上传一个或多个视频后，它会完成语音识别、语义清理、字幕断句、视频裁切、字幕渲染和封面生成，并保留精修台作为研发验收与特殊情况处理入口。
 
-## 功能
+## 当前生产链路
 
-- 单视频或多视频批量处理
-- 火山引擎录音文件识别 ASR
-- 可选 `.md/.txt` 逐字稿纠正专有名词和识别文字
-- 可选 DeepSeek/OpenAI-compatible 语义纠错、断句与自动口误删除
-- 自动生成字幕、封面和成片
-- 内容标题、封面标题和字幕样式分别配置
-- 自定义字幕和封面标题样式预设
-- 默认导出成片和封面
-- 可选额外导出字幕、ASR JSON、剪辑报告和 ZIP 汇总包
-- 精修台支持字幕修改、片段隐藏/删除、轨道移动、切割、标题轨和导出精修版
-- 任务支持安全暂停、继续、取消和服务重启恢复
+```text
+ASR 不可变 token / 时间戳
+  → DeepSeek Pro 全文语义编辑（纠错、删除）
+  → DeepSeek Flash 字幕断句
+  → 本地确定性编译
+  → 真实字体宽度验证
+  → 视频裁切、字幕与封面渲染
+```
+
+链路约束：
+
+- Pro 是唯一语义决策者；Flash 不纠错、不删词。
+- AI 只能引用 ASR 已有 token，不能补写漏词、换序或重写事实。
+- 本地程序不修改 AI 的语义决定，只校验 token 身份、覆盖、时间轴、11 字硬上限和真实像素宽度。
+- 删除会映射到音视频，并吸收失败表达两侧附着的停顿。
+- 不确定编辑保留原话；结构非法或质量门失败时不生成可发布成片。
+- “重新断句”只调用 Flash，不改变已验证纠错和删除。
+
+## 主要功能
+
+- 单视频和最多 20 条视频批量处理。
+- 豆包录音文件识别 2.0，保留逐词时间戳；旧接口只作兼容回退。
+- DeepSeek Pro 全文纠错、口吃/改口/重复删除。
+- DeepSeek Flash 结合完整文稿、停顿、韵律和字幕容量规划断句。
+- 字幕、内容标题、封面标题独立样式预设。
+- 平台档与母版档导出，支持字幕、ASR JSON、诊断报告和批量 ZIP。
+- 任务暂停、恢复、取消、归档及服务重启恢复。
+- 精修台支持字幕、片段、标题、封面和时间线调整。
+- AI 实验室只展示生产实际使用的 Pro 语义编辑和 Flash 字幕断句两个阶段。
 
 ## 环境要求
 
 - Python 3.10+
-- FFmpeg / FFprobe，并确保 FFmpeg 支持 libass
-- 豆包录音文件识别标准版 2.0 的凭证：旧版控制台使用 APP ID 和 Access Token，新版控制台使用 API Key
+- FFmpeg / FFprobe，且 FFmpeg 支持 libass
+- 豆包录音文件识别凭证
+- DeepSeek 兼容接口地址、API Key、Pro 模型名和 Flash 模型名
 
-安装 Python 依赖：
+安装依赖：
 
 ```bash
 pip install -r requirements.txt
 ```
 
-Mac 可以通过 Homebrew 安装 FFmpeg：
+Windows 必须确保 `ffmpeg` 和 `ffprobe` 可从命令行执行。macOS 可使用：
 
 ```bash
 brew install ffmpeg
 ```
 
-Windows 需要自行安装 FFmpeg，并确保 `ffmpeg`、`ffprobe` 可以在命令行直接运行。
+## 启动
 
-## 启动 Web
-
-Windows 可以双击：
-
-```text
-start_web.bat
-```
-
-脚本会优先使用 `http://127.0.0.1:8000/`。如果 AI-cutting 已经运行，会直接打开现有页面，避免多个服务重复处理同一任务；只有端口被其他程序占用时才会尝试 `8001-8009`。
-
-也可以手动启动：
+Windows 双击 `start_web.bat`，或手动运行：
 
 ```bash
 python -m uvicorn web.app:app --host 127.0.0.1 --port 8000
 ```
 
-然后打开：
+打开 `http://127.0.0.1:8000/`。启动器会复用已运行的服务；8000 被其他程序占用时才选择 8001–8009。
 
-```text
-http://127.0.0.1:8000/
-```
+## 首次配置
+
+1. 打开“设置”。
+2. 配置 DeepSeek 接口地址、Pro 模型、Flash 模型和 API Key，并分别测试两个模型。
+3. 在“高级兼容设置”配置豆包语音凭证与识别模式。
+4. 按需填写业务词典；可以留空。
+5. 保存后创建任务。DeepSeek 配置不完整时，系统会在上传前明确拒绝创建任务。
+
+设置和密钥只保存在本机的 `web/settings.local.json`，该文件不会提交到 Git。
 
 ## 使用流程
 
-1. 进入设置页并选择“豆包录音文件识别 2.0（标准版）”。旧版控制台填写 APP ID 和 Access Token；新版控制台填写 API Key。
-2. 回到首页，上传视频，分别填写内容标题和封面标题。
-3. 有逐字稿时，为每条视频上传对应的 UTF-8 `.md` 或 `.txt` 文件。
-4. 选择字幕样式预设，或进入样式预设页新建、编辑预设。
-5. 按需勾选额外导出项，例如字幕文件、ASR JSON、剪辑报告。
-6. 点击开始处理，等待任务完成；任务页可安全暂停、继续或取消。
-7. 下载生成的视频、封面或 ZIP 汇总包。
-8. 如果需要手动微调，进入任务详情页的精修台，修改字幕、片段和标题后导出精修版。
+1. 上传视频，按需填写内容标题、封面标题或绑定 UTF-8 `.md/.txt` 逐字稿。
+2. 选择剪辑强度、字幕预设和导出档位。
+3. 创建任务并等待质量门完成。
+4. 下载成片、封面或批量 ZIP。
+5. 仅在研发验收或特殊情况需要时进入精修台。
 
-逐字稿格式参见 [docs/TRANSCRIPT_FORMAT.md](docs/TRANSCRIPT_FORMAT.md)，常见错误参见 [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md)。
+逐字稿格式见 [docs/TRANSCRIPT_FORMAT.md](docs/TRANSCRIPT_FORMAT.md)，故障处理见 [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md)，质量评测见 [docs/QUALITY_EVALUATION.md](docs/QUALITY_EVALUATION.md)。
 
-## CLI 用法
-
-最简命令：
-
-```bash
-python src/main.py --video input/video.mp4 --title input/title.txt --subtitle-source volcengine
-```
-
-指定输出名称和剪辑参数：
-
-```bash
-python src/main.py --video input/video.mp4 --title input/title.txt --output-basename "示例-20260707" --noise=-26dB --min-silence 0.30 --padding 0.08 --subtitle-source volcengine
-```
-
-额外导出字幕和报告：
-
-```bash
-python src/main.py --video input/video.mp4 --title input/title.txt --subtitle-source volcengine --export-subtitles --export-asr-json --export-report
-```
-
-标准版 2.0 推荐使用新版 API Key：
-```bash
-export VOLC_API_KEY="你的豆包语音 API Key"
-```
-
-旧接口兼容时也可以提供：
-
-```bash
-export VOLC_APP_ID="你的 APP ID"
-export VOLC_ACCESS_TOKEN="你的 Access Token"
-```
-
-PowerShell：
-
-```powershell
-$env:VOLC_APP_ID="你的 APP ID"
-$env:VOLC_ACCESS_TOKEN="你的 Access Token"
-```
-
-## 输出文件
+## 输出
 
 默认输出：
 
@@ -126,60 +99,33 @@ subtitle.ass
 subtitle.srt
 volcengine_segments.json
 edit_report.json
-```
-
-Web 批量任务可额外生成：
-
-```text
 全部结果.zip
 ```
 
-精修台导出会生成：
-
-```text
-精修视频
-精修封面
-精修字幕
-精修导出计划
-```
+精修台导出会额外生成精修视频、封面、字幕、编辑计划和渲染清单。
 
 ## 回归检查
-
-一键运行当前主要检查：
 
 ```bash
 python scripts/check_all.py
 ```
 
-它会依次检查：
+检查范围包括 Python 编译、编码和密钥扫描、FFmpeg 时间线、暂停恢复、渲染档位、字幕时间、韵律、当前 Markdown 编辑协议、Web 错误边界、精修台与 AI Lab JavaScript、界面规则和 Git 空白字符。
 
-- Python 编译
-- 文本编码
-- 跟踪文件密钥扫描
-- 精修时间线计划
-- 逐字稿解析与 ASR 对齐
-- 暂停检查点与完整视频恢复
-- 字幕智能和质量评估报告
-- Web 错误边界
-- 精修页 JS 语法
-- Impeccable UI 检测
-- Git 空白字符检查
-
-也可以单独运行：
+当前核心单项检查：
 
 ```bash
-python scripts/check_encoding.py
-python scripts/check_pipeline_resume.py
-python scripts/build_evaluation_report.py
+python scripts/check_markdown_edit.py
 python scripts/check_editor_timeline.py
+python scripts/check_pipeline_resume.py
 python scripts/check_web_error_boundaries.py
-python scripts/check_edit_page_js.py
 ```
 
-## 安全说明
+实验工具位于 `scripts/experiments/`，输出目录 `evaluation/diagnostics/` 已忽略。历史方案统一归档在 [docs/archive](docs/archive/README.md)。
 
-- `web/settings.local.json` 保存本地火山配置，已被 `.gitignore` 排除，不应该提交到公开仓库。
-- `jobs/`、`input/`、`output/`、视频文件和模型文件默认不提交。
-- 当前版本仍是本地单人 MVP，默认拒绝非本机访问。`AI_CUTTING_ALLOW_UNSAFE_REMOTE=1` 只用于受信任局域网临时调试，不能作为公网部署方案。
-- 公网版必须补齐账号与租户隔离、密钥加密、持久化任务队列、对象存储、配额和审计，详见 [公网部署架构蓝图](docs/PUBLIC_DEPLOYMENT_BLUEPRINT.md)。
-- AI 决策和用户修改数据规则参见 [docs/DATA_GOVERNANCE.md](docs/DATA_GOVERNANCE.md)。
+## 安全与兼容
+
+- `jobs/`、`input/`、`output/`、媒体、缓存、诊断结果和本地设置均已忽略。
+- 旧任务、旧成片和历史 AI 决策仍可读取、预览和下载；已退出的旧 AI 协议不能重新分析。
+- 默认只允许本机访问。公网部署前必须实现账号/租户隔离、密钥托管、任务队列、对象存储、配额和审计，参见 [公网部署架构蓝图](docs/PUBLIC_DEPLOYMENT_BLUEPRINT.md)。
+- 数据治理规则见 [docs/DATA_GOVERNANCE.md](docs/DATA_GOVERNANCE.md)。
