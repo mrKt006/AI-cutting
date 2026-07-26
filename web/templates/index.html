@@ -136,7 +136,7 @@
                   <input type="radio" name="preset" value="{{ key }}" {{ 'checked' if key == 'standard' else '' }}>
                   <span>
                     <strong>{{ preset.label }}</strong>
-                    <small>{{ preset.decision_label }} · 停顿 {{ preset.min_silence }}s</small>
+                    <small>{{ preset.decision_label }} · 长停顿保留约 {{ preset.retained_pause_target }}s</small>
                   </span>
                 </label>
                 {% endfor %}

@@ -36,6 +36,7 @@ def transcribe_audio(
     resource_id: str = DEFAULT_RESOURCE_ID,
     boosting_table_id: str = "",
     boosting_table_name: str = "",
+    business_terms: list[str] | None = None,
     words_per_line: int = 15,
     max_lines: int = 1,
     timeout: float = 600.0,
@@ -59,6 +60,7 @@ def transcribe_audio(
                 resource_id=resolve_resource_id(requested, resource_id),
                 boosting_table_id=boosting_table_id,
                 boosting_table_name=boosting_table_name,
+                business_terms=business_terms,
                 timeout=min(max(float(timeout), 30.0), 600.0),
             )
             normalized = normalize_bigmodel_response(response, provider=requested)
@@ -66,6 +68,12 @@ def transcribe_audio(
                 "provider": requested,
                 "requested_provider": requested,
                 "fallback_reason": "",
+                "hotword_source": _hotword_source(
+                    boosting_table_id,
+                    boosting_table_name,
+                    business_terms,
+                ),
+                "hotword_count": len(_normalized_hotwords(business_terms)),
                 "response": normalized,
                 "raw_response": response,
                 "items": convert_utterances(normalized),
@@ -112,6 +120,7 @@ def recognize_bigmodel_flash(
     resource_id: str = FLASH_RESOURCE_ID,
     boosting_table_id: str = "",
     boosting_table_name: str = "",
+    business_terms: list[str] | None = None,
     timeout: float = 180.0,
 ) -> dict[str, Any]:
     size = audio_path.stat().st_size
@@ -128,6 +137,8 @@ def recognize_bigmodel_flash(
         request_options["boosting_table_id"] = boosting_table_id.strip()
     elif boosting_table_name.strip():
         request_options["boosting_table_name"] = boosting_table_name.strip()
+    else:
+        _apply_inline_hotwords(request_options, business_terms)
     payload = {
         "user": {"uid": appid or "ai-cutting"},
         "audio": {"data": base64.b64encode(audio_path.read_bytes()).decode("ascii")},
@@ -174,6 +185,7 @@ def recognize_bigmodel_standard(
     resource_id: str = STANDARD_RESOURCE_ID,
     boosting_table_id: str = "",
     boosting_table_name: str = "",
+    business_terms: list[str] | None = None,
     timeout: float = 600.0,
     poll_interval: float = 2.0,
 ) -> dict[str, Any]:
@@ -189,6 +201,8 @@ def recognize_bigmodel_standard(
         request_options["boosting_table_id"] = boosting_table_id.strip()
     elif boosting_table_name.strip():
         request_options["boosting_table_name"] = boosting_table_name.strip()
+    else:
+        _apply_inline_hotwords(request_options, business_terms)
     headers = {
         "Content-Type": "application/json",
         "X-Api-Resource-Id": resource_id or STANDARD_RESOURCE_ID,
@@ -262,6 +276,46 @@ def _apply_bigmodel_auth(headers: dict[str, str], *, appid: str, token: str, api
     headers["X-Api-Access-Key"] = token.strip()
 
 
+def _normalized_hotwords(terms: list[str] | None) -> list[str]:
+    """Return safe inline ASR hotwords accepted by the Doubao context field."""
+    result: list[str] = []
+    seen: set[str] = set()
+    for item in terms or []:
+        word = " ".join(str(item or "").strip().split())
+        if not word or len(word) >= 10 or word in seen:
+            continue
+        seen.add(word)
+        result.append(word)
+        if len(result) >= 5000:
+            break
+    return result
+
+
+def _apply_inline_hotwords(
+    request_options: dict[str, Any],
+    terms: list[str] | None,
+) -> None:
+    hotwords = _normalized_hotwords(terms)
+    if hotwords:
+        request_options["context"] = json.dumps(
+            {"hotwords": [{"word": word} for word in hotwords]},
+            ensure_ascii=False,
+            separators=(",", ":"),
+        )
+
+
+def _hotword_source(
+    boosting_table_id: str,
+    boosting_table_name: str,
+    business_terms: list[str] | None,
+) -> str:
+    if str(boosting_table_id or "").strip():
+        return "boosting_table_id"
+    if str(boosting_table_name or "").strip():
+        return "boosting_table_name"
+    return "inline_context" if _normalized_hotwords(business_terms) else "none"
+
+
 def _bigmodel_json_request(
     url: str,
     payload: dict[str, Any],
@@ -306,6 +360,7 @@ def recheck_audio_span(
     resource_id: str = DEFAULT_RESOURCE_ID,
     boosting_table_id: str = "",
     boosting_table_name: str = "",
+    business_terms: list[str] | None = None,
     timeout: float = 120.0,
 ) -> dict[str, Any]:
     start = max(0.0, float(start_seconds) - 1.2)
@@ -329,6 +384,7 @@ def recheck_audio_span(
             resource_id=resolve_resource_id(requested, resource_id),
             boosting_table_id=boosting_table_id,
             boosting_table_name=boosting_table_name,
+            business_terms=business_terms,
             timeout=timeout,
         )
         normalized = normalize_bigmodel_response(raw, provider=requested)

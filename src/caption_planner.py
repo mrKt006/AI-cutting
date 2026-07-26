@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+import json
 import re
 import time
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
+from caption_prompt_policy import CAPTION_DEPENDENCY_PRINCIPLES
 from llm_json_client import (
     SEMANTIC_PAUSE_MARKER_MS,
     SemanticStageError,
@@ -103,21 +105,24 @@ CAPTION_SEQUENCE_REPAIR_PROMPT = """你是中文口播字幕的局部断句复�
 """
 
 
-CAPTION_SEQUENCE_BATCH_REPAIR_VERSION = "caption-sequence-batch-choice-v1"
+CAPTION_SEQUENCE_BATCH_REPAIR_VERSION = "caption-sequence-batch-choice-v6"
 CAPTION_SEQUENCE_BATCH_REPAIR_PROMPT = """你是中文口播字幕的批量断句修复导演。
 程序已经一次性找出本片所有确定性断句问题，并为每个问题枚举了可执行候选。你必须在同一个回答里完成全部任务；不要重写原文或边界列表，只能为每个 repair_id 选择一个候选 choice_id。
 
 只返回严格 JSON：
-{"version":"caption-sequence-batch-choice-v1","decisions":[{"repair_id":"R0003-split","choice_id":"P002","confidence":0.98,"reason":"修复后左右字幕都形成自然的信息单元"}]}
+{"version":"caption-sequence-batch-choice-v6","decisions":[{"repair_id":"R0003-split","choice_id":"P002|KEEP_CURRENT","confidence":0.98,"reason":"修复后左右字幕都形成自然的信息单元"}]}
 
 硬规则：
 1. decisions 必须与 source.tasks 一一对应：不能漏项、重复、增加任务或改变顺序。
-2. repair_id 和 choice_id 必须逐字复制当前任务中真实存在的编号。source.must_change=true 时禁止 KEEP_CURRENT。
+2. repair_id 和 choice_id 必须逐字复制当前任务中真实存在的编号。source.must_change=true 时禁止 KEEP_CURRENT；false 时若当前断法比所有候选更自然，可以选择 KEEP_CURRENT。
 3. 先通读 source.full_transcript 和 source.current_captions，再逐题看局部上下文、问题原因及候选。不同任务独立选择，不能因为前面任务多就忽略后面的任务。
-4. 候选已经通过逐字覆盖、token 边界、11字上限和真实像素检查；你只负责比较语义、口播节奏及连续播放效果。
-5. 优先选择不会拆词、不会留下孤立语气词或结构词、不会制造错误预读，而且左右两张字幕都自然的方案。真实停顿和韵律是重要证据，但不得压过词义。
-6. 不追求平均字数。长短可以不均，只要每张字幕表达清楚、跟实际口播节奏相配。
-7. 输出前按 source.tasks 的顺序逐项点名检查一遍，确保最后一个任务也已回答。"""
+4. 候选已经通过逐字覆盖、token 边界、11字上限和真实像素检查；boundary_end_ids 可在 boundary_evidence 中查到停顿和韵律。soft_risks 只是程序发现的语义提醒，不是否决结论。你必须结合全文、停顿与韵律独立判断，不得因为候选带有 soft_risks 就拒绝选择。
+5. 必须逐个比较当前任务的全部候选，候选编号和排列顺序不代表质量；禁止默认选择 P001 或第一个候选。
+6. 先恢复连续口播的完整句法，再比较边界。禁止拆开动词与完成当前动作所必需的宾语，也禁止把该宾语误接成下一张字幕的主语。例如“你自然而然找到我们 / 很简单”优于“你自然而然找到 / 我们很简单”。
+7. 优先选择不会拆词、不会留下孤立语气词或结构词、不会制造错误预读，而且左右两张字幕都自然的方案。真实停顿和韵律是重要证据，但不得压过词义或明显错误的语法结构。
+8. 当多个候选语义和句法同样自然时，优先选择 medium/strong 韵律或更长真实停顿所在的边界，不要为了字数平均选择 pause=0ms、prosody=none 的弱边界。
+9. 不追求平均字数。长短可以不均，只要每张字幕表达清楚、跟实际口播节奏相配。
+10. 输出前按 source.tasks 的顺序逐项点名检查一遍，确保最后一个任务也已回答。""" + "\n\n" + CAPTION_DEPENDENCY_PRINCIPLES
 
 
 def plan_caption_windows(
@@ -1271,12 +1276,6 @@ def _build_caption_sequence_choices(
         "点", "分", "秒", "岁", "米", "斤", "杯", "张", "台", "套", "份", "名", "位",
         "款", "期", "折", "倍", "%", "％",
     )
-    forbidden_right_prefixes = ("的", "地", "得", "了", "着", "过")
-    forbidden_left_suffixes = (
-        "以及", "并且", "而且", "但是", "因为", "所以", "为了", "如果", "虽然",
-        "可是", "不过", "或者", "还是", "于是", "然后",
-    )
-
     # paths[position] contains (cost, tuple(local end indices)) for the best
     # ways to cover tokens before `position`.  Keeping a bounded beam avoids
     # exponential growth while preserving many semantically different plans.
@@ -1299,6 +1298,11 @@ def _build_caption_sequence_choices(
                 if texts[end][-1:].isdigit() and texts[end + 1].startswith(numeric_units):
                     continue
                 if (
+                    re.search(r"[A-Za-z0-9]$", texts[end])
+                    and re.match(r"[A-Za-z0-9]", texts[end + 1])
+                ):
+                    continue
+                if (
                     re.search(
                         r"[零〇一二三四五六七八九十百千万亿两0-9]+(?:个|多|余)?$",
                         text,
@@ -1309,12 +1313,6 @@ def _build_caption_sequence_choices(
                         "米", "公里", "平方米", "%", "％",
                     ))
                 ):
-                    continue
-                if texts[end + 1].startswith(forbidden_right_prefixes):
-                    continue
-                if text.endswith(forbidden_left_suffixes):
-                    continue
-                if text.endswith(("这", "那")) and texts[end + 1][:1].isdigit():
                     continue
             # Prefer readable 6-10 character cards and real pauses, but retain
             # short emergency choices so the semantic model has alternatives.
@@ -1335,7 +1333,7 @@ def _build_caption_sequence_choices(
             bucket.sort(key=lambda value: value[0])
             del bucket[160:]
 
-    candidates: list[dict[str, Any]] = []
+    all_candidates: list[dict[str, Any]] = []
     seen_plans: set[tuple[int, ...]] = set()
     for cost, local_ends in sorted(paths.get(len(tokens)) or [], key=lambda value: value[0]):
         global_internal_ends = {
@@ -1365,13 +1363,32 @@ def _build_caption_sequence_choices(
                 "prosody_strength": str(prosody.get("prosody_strength") or "none"),
             })
             cursor = local_end + 1
-        candidates.append({
-            "choice_id": f"P{len(candidates) + 1:03d}",
+        all_candidates.append({
+            "choice_id": "",
             "segments": segments,
             "structural_cost": round(cost, 3),
         })
-        if len(candidates) >= max(1, limit):
-            break
+    # Preserve genuinely different plans instead of returning only plans with
+    # nearly identical structural cost.  This gives the model alternatives
+    # with different caption counts and first/last boundaries.
+    grouped: dict[int, list[dict[str, Any]]] = {}
+    for candidate in all_candidates:
+        grouped.setdefault(len(candidate["segments"]), []).append(candidate)
+    candidates: list[dict[str, Any]] = []
+    group_keys = sorted(grouped)
+    while group_keys and len(candidates) < max(1, limit):
+        next_keys: list[int] = []
+        for key in group_keys:
+            bucket = grouped[key]
+            if bucket:
+                candidate = bucket.pop(0)
+                candidate["choice_id"] = f"P{len(candidates) + 1:03d}"
+                candidates.append(candidate)
+                if len(candidates) >= max(1, limit):
+                    break
+            if bucket:
+                next_keys.append(key)
+        group_keys = next_keys
     return candidates
 
 
@@ -1452,7 +1469,11 @@ def _normalize_caption_sequence_batch(
             str(candidate.get("choice_id") or "")
             for candidate in task.get("candidates") or []
         }
-        if choice_id not in valid_ids:
+        if choice_id == "KEEP_CURRENT" and bool(task.get("must_change")):
+            raise ValueError(
+                f"{repair_id}.choice_id 不能是 KEEP_CURRENT"
+            )
+        if choice_id != "KEEP_CURRENT" and choice_id not in valid_ids:
             raise ValueError(
                 f"{repair_id}.choice_id 必须是当前任务中的真实候选编号"
             )
@@ -1476,6 +1497,88 @@ def _normalize_caption_sequence_batch(
         "version": CAPTION_SEQUENCE_BATCH_REPAIR_VERSION,
         "decisions": normalized,
     }
+
+
+def _is_hard_caption_issue(issue: dict[str, Any]) -> bool:
+    """Return whether the issue is objectively invalid, not merely awkward."""
+    if str(issue.get("category") or "") == "hard_overflow":
+        return True
+    if str(issue.get("category") or "") != "lexical_split":
+        return False
+    reason = str(issue.get("reason") or "")
+    return any(
+        marker in reason
+        for marker in (
+            "词组保护器",
+            "数字与量词",
+            "数字/分类词",
+            "连续英文",
+            "业务词",
+            "计量单位",
+        )
+    )
+
+
+def _normalize_caption_sequence_batch_partial(
+    parsed: dict[str, Any],
+    tasks: list[dict[str, Any]],
+) -> tuple[list[dict[str, Any]], dict[str, str]]:
+    """Keep valid decisions and report protocol errors per repair task."""
+    task_by_id = {
+        str(task.get("repair_id") or ""): task
+        for task in tasks
+    }
+    errors = {
+        repair_id: "响应遗漏了该任务"
+        for repair_id in task_by_id
+    }
+    if str(parsed.get("version") or "") != CAPTION_SEQUENCE_BATCH_REPAIR_VERSION:
+        message = f"version 必须是 {CAPTION_SEQUENCE_BATCH_REPAIR_VERSION}"
+        return [], {repair_id: message for repair_id in task_by_id}
+    raw_decisions = parsed.get("decisions")
+    if not isinstance(raw_decisions, list):
+        return [], {
+            repair_id: "decisions 必须是数组"
+            for repair_id in task_by_id
+        }
+    normalized: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for raw in raw_decisions:
+        if not isinstance(raw, dict):
+            continue
+        repair_id = str(raw.get("repair_id") or "")
+        task = task_by_id.get(repair_id)
+        if task is None or repair_id in seen:
+            continue
+        seen.add(repair_id)
+        choice_id = str(raw.get("choice_id") or "")
+        valid_ids = {
+            str(candidate.get("choice_id") or "")
+            for candidate in task.get("candidates") or []
+        }
+        if choice_id == "KEEP_CURRENT":
+            if bool(task.get("must_change")):
+                errors[repair_id] = "硬约束问题禁止 KEEP_CURRENT"
+                continue
+        elif choice_id not in valid_ids:
+            errors[repair_id] = f"不存在的 choice_id：{choice_id or '空'}"
+            continue
+        try:
+            confidence = float(raw.get("confidence"))
+        except (TypeError, ValueError):
+            errors[repair_id] = "confidence 必须是数字"
+            continue
+        if confidence < 0.9 or confidence > 1:
+            errors[repair_id] = "confidence 必须在 0.90 到 1.00 之间"
+            continue
+        normalized.append({
+            "repair_id": repair_id,
+            "choice_id": choice_id,
+            "confidence": round(confidence, 4),
+            "reason": str(raw.get("reason") or "")[:500],
+        })
+        errors.pop(repair_id, None)
+    return normalized, errors
 
 
 def repair_caption_sequence(
@@ -1764,7 +1867,7 @@ def repair_caption_sequence(
     }
 
 
-def repair_caption_sequence_batch(
+def _repair_caption_sequence_batch_legacy(
     tokens: list[dict[str, Any]],
     captions: list[dict[str, Any]],
     issues: list[dict[str, Any]],
@@ -1818,6 +1921,58 @@ def repair_caption_sequence_batch(
     )
     task_specs: list[dict[str, Any]] = []
     failures: list[dict[str, Any]] = []
+
+    def unbreakable_conflict(start_i: int, end_i: int) -> dict[str, Any] | None:
+        local_tokens = tokens[start_i : end_i + 1]
+        texts = [str(token.get("text") or "") for token in local_tokens]
+        try:
+            from llm_analysis import _lexical_protected_breaks
+
+            protected_breaks, protected_source = _lexical_protected_breaks(texts)
+        except (ImportError, AttributeError):
+            protected_breaks, protected_source = set(), "unavailable"
+        protected_breaks = set(protected_breaks)
+        numeric_units = (
+            "年", "个月", "月", "天", "小时", "分钟", "秒", "岁", "元", "块",
+            "万", "亿", "家", "位", "名", "条", "次", "套", "台", "份", "斤",
+            "米", "公里", "平方米", "%", "％",
+        )
+        for local_i in range(len(texts) - 1):
+            if (
+                re.search(r"[A-Za-z0-9]$", texts[local_i])
+                and re.match(r"[A-Za-z0-9]", texts[local_i + 1])
+            ):
+                protected_breaks.add(local_i)
+            if (
+                re.search(r"[零〇一二三四五六七八九十百千万亿两0-9]+$", texts[local_i])
+                and texts[local_i + 1].startswith(numeric_units)
+            ):
+                protected_breaks.add(local_i)
+        unit_start = 0
+        for local_i in range(len(texts)):
+            if local_i < len(texts) - 1 and local_i in protected_breaks:
+                continue
+            unit_text = "".join(texts[unit_start : local_i + 1])
+            visible = visible_caption_character_count(unit_text)
+            measured = (
+                measure_text(unit_text, layout_context)
+                if layout_context is not None
+                else 0.0
+            )
+            if (
+                visible > MAX_AUTO_CAPTION_CHARACTERS
+                or (hard_width and measured > hard_width + 0.5)
+            ):
+                return {
+                    "text": unit_text,
+                    "source": protected_source,
+                    "visible_characters": visible,
+                    "width_px": round(measured, 1),
+                    "hard_width_px": round(hard_width, 1),
+                }
+            unit_start = local_i + 1
+        return None
+
     for caption_start, caption_end in merged_spans:
         start_i = int(captions[caption_start].get("source_indices", [0, 0])[0])
         end_i = int(captions[caption_end].get("source_indices", [0, 0])[-1])
@@ -2139,6 +2294,838 @@ def repair_caption_sequence_batch(
         "model": model,
         "decision_traces": [call],
         "request_source": user_payload["source"],
+    }
+
+
+def _unbreakable_caption_conflict(
+    tokens: list[dict[str, Any]],
+    start_i: int,
+    end_i: int,
+    *,
+    layout_context: Any,
+    hard_width: float,
+) -> dict[str, Any] | None:
+    local_tokens = tokens[start_i : end_i + 1]
+    texts = [str(token.get("text") or "") for token in local_tokens]
+    try:
+        from llm_analysis import _lexical_protected_breaks
+
+        protected_breaks, protected_source = _lexical_protected_breaks(texts)
+    except (ImportError, AttributeError):
+        protected_breaks, protected_source = set(), "unavailable"
+    protected_breaks = set(protected_breaks)
+    numeric_units = (
+        "年", "个月", "月", "天", "小时", "分钟", "秒", "岁", "元", "块",
+        "万", "亿", "家", "位", "名", "条", "次", "套", "台", "份", "斤",
+        "米", "公里", "平方米", "%", "％",
+    )
+    for local_i in range(len(texts) - 1):
+        if (
+            re.search(r"[A-Za-z0-9]$", texts[local_i])
+            and re.match(r"[A-Za-z0-9]", texts[local_i + 1])
+        ):
+            protected_breaks.add(local_i)
+        if (
+            re.search(r"[零〇一二三四五六七八九十百千万亿两0-9]+$", texts[local_i])
+            and texts[local_i + 1].startswith(numeric_units)
+        ):
+            protected_breaks.add(local_i)
+    unit_start = 0
+    for local_i in range(len(texts)):
+        if local_i < len(texts) - 1 and local_i in protected_breaks:
+            continue
+        unit_text = "".join(texts[unit_start : local_i + 1])
+        visible = visible_caption_character_count(unit_text)
+        measured = (
+            measure_text(unit_text, layout_context)
+            if layout_context is not None
+            else 0.0
+        )
+        if (
+            visible > MAX_AUTO_CAPTION_CHARACTERS
+            or (hard_width and measured > hard_width + 0.5)
+        ):
+            return {
+                "text": unit_text,
+                "source": protected_source,
+                "visible_characters": visible,
+                "width_px": round(measured, 1),
+                "hard_width_px": round(hard_width, 1),
+            }
+        unit_start = local_i + 1
+    return None
+
+
+def repair_caption_sequence_batch(
+    tokens: list[dict[str, Any]],
+    captions: list[dict[str, Any]],
+    issues: list[dict[str, Any]],
+    *,
+    base_url: str,
+    api_key: str,
+    model: str,
+    timeout: float,
+    reasoning_effort: str = "disabled",
+    reasoning_model: str | None = None,
+    layout: dict[str, Any] | None = None,
+    style: dict[str, Any] | None = None,
+    width: int | None = None,
+    height: int | None = None,
+    forbidden_boundary_ends: set[int] | None = None,
+) -> dict[str, Any]:
+    """Let models choose among physical plans; semantic risks stay advisory."""
+    started = time.perf_counter()
+    layout_context = (
+        build_layout_context(style, int(width), int(height))
+        if style is not None and width and height
+        else None
+    )
+    hard_width = float(
+        (layout or {}).get("hard_width_px")
+        or (layout_context.hard_width if layout_context is not None else 0.0)
+        or 0.0
+    )
+    diagnostics: dict[str, Any] = {
+        "initial_physical_issue_count": sum(
+            1 for issue in issues if _is_hard_caption_issue(issue)
+        ),
+        "initial_soft_risk_count": sum(
+            1 for issue in issues if not _is_hard_caption_issue(issue)
+        ),
+        "original_candidate_count": 0,
+        "pixel_valid_candidate_count": 0,
+        "physical_valid_candidate_count": 0,
+        "candidate_soft_risk_count": 0,
+        "window_expansion_count": 0,
+        "flash_retry_count": 0,
+        "pro_escalation_count": 0,
+        "physical_failures": [],
+        "task_count": 0,
+        "batch_count": 0,
+    }
+
+    spans: list[tuple[int, int]] = []
+    for issue in issues:
+        if float(issue.get("confidence") or 0) < 0.97:
+            continue
+        caption_index = int(issue.get("caption_number") or 0) - 1
+        if not 0 <= caption_index < len(captions):
+            continue
+        issue_type = str(issue.get("type") or "")
+        if issue_type == "misplaced_boundary":
+            spans.append((caption_index, min(len(captions) - 1, caption_index + 1)))
+        elif issue_type == "short_fragment":
+            spans.append((
+                max(0, caption_index - 1),
+                min(len(captions) - 1, caption_index + 1),
+            ))
+        else:
+            spans.append((caption_index, caption_index))
+
+    def merge_spans(values: list[tuple[int, int]]) -> list[list[int]]:
+        merged: list[list[int]] = []
+        for start, end in sorted(set(values)):
+            if merged and start <= merged[-1][1]:
+                merged[-1][1] = max(merged[-1][1], end)
+            else:
+                merged.append([start, end])
+        return merged
+
+    merged_spans = merge_spans(spans)
+
+    def split_span_limits(values: list[list[int]]) -> list[list[int]]:
+        limited: list[list[int]] = []
+        for original_start, original_end in values:
+            cursor = original_start
+            while cursor <= original_end:
+                next_end = min(original_end, cursor + 4)
+                while next_end > cursor:
+                    token_start, token_end = (
+                        int(captions[cursor].get("source_indices", [0, 0])[0]),
+                        int(captions[next_end].get("source_indices", [0, 0])[-1]),
+                    )
+                    if token_end - token_start + 1 <= 64:
+                        break
+                    next_end -= 1
+                limited.append([cursor, next_end])
+                cursor = next_end + 1
+        return limited
+
+    merged_spans = split_span_limits(merged_spans)
+
+    def span_source_range(caption_start: int, caption_end: int) -> tuple[int, int]:
+        return (
+            int(captions[caption_start].get("source_indices", [0, 0])[0]),
+            int(captions[caption_end].get("source_indices", [0, 0])[-1]),
+        )
+
+    def trial_captions_for(
+        candidate: dict[str, Any],
+        caption_start: int,
+        caption_end: int,
+        start_i: int,
+    ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+        replacement: list[dict[str, Any]] = []
+        cursor_i = start_i
+        for segment in candidate.get("segments") or []:
+            segment_end_i = int(segment["end_i"])
+            segment_tokens = tokens[cursor_i : segment_end_i + 1]
+            segment_text = "".join(
+                str(token.get("display_text") or token.get("text") or "")
+                for token in segment_tokens
+            )
+            replacement.append({
+                "token_ids": [str(token.get("id") or "") for token in segment_tokens],
+                "text": segment_text,
+                "display_text": segment_text,
+                "source_indices": [cursor_i, segment_end_i],
+                "width_px": float(segment.get("width_px") or 0.0),
+            })
+            cursor_i = segment_end_i + 1
+        trial = [
+            *[dict(caption) for caption in captions[:caption_start]],
+            *replacement,
+            *[dict(caption) for caption in captions[caption_end + 1 :]],
+        ]
+        return trial, replacement
+
+    def candidate_bundle(
+        caption_start: int,
+        caption_end: int,
+    ) -> dict[str, Any]:
+        start_i, end_i = span_source_range(caption_start, caption_end)
+        span_issues = [
+            issue
+            for issue in issues
+            if caption_start + 1
+            <= int(issue.get("caption_number") or 0)
+            <= caption_end + 1
+        ]
+        hard_issues = [issue for issue in span_issues if _is_hard_caption_issue(issue)]
+        forbidden_end_indices = set(forbidden_boundary_ends or set())
+        forbidden_end_indices.update(
+            int(captions[int(issue["caption_number"]) - 1]["source_indices"][1])
+            for issue in hard_issues
+            if str(issue.get("type") or "") == "misplaced_boundary"
+        )
+        required_internal_ranges = [
+            (
+                int(captions[int(issue["caption_number"]) - 1]["source_indices"][0]),
+                int(captions[int(issue["caption_number"]) - 1]["source_indices"][1]),
+            )
+            for issue in hard_issues
+            if str(issue.get("type") or "") == "missing_boundary"
+        ]
+        current_internal_ends = {
+            int(captions[index].get("source_indices", [0, 0])[-1])
+            for index in range(caption_start, caption_end)
+        }
+        raw_candidates = _build_caption_sequence_choices(
+            tokens[start_i : end_i + 1],
+            global_start_i=start_i,
+            current_internal_ends=current_internal_ends,
+            forbidden_end_indices=forbidden_end_indices,
+            required_internal_ranges=required_internal_ranges,
+            limit=32,
+        )
+        renderable: list[dict[str, Any]] = []
+        for candidate in raw_candidates:
+            measured_segments: list[dict[str, Any]] = []
+            for segment in candidate.get("segments") or []:
+                measured = (
+                    measure_text(str(segment.get("text") or ""), layout_context)
+                    if layout_context is not None
+                    else 0.0
+                )
+                if hard_width and measured > hard_width + 0.5:
+                    break
+                measured_segments.append({
+                    **segment,
+                    "width_px": round(measured, 1),
+                })
+            else:
+                renderable.append({
+                    **candidate,
+                    "segments": measured_segments,
+                })
+
+        physical_candidates: list[dict[str, Any]] = []
+        for candidate in renderable:
+            trial, replacement = trial_captions_for(
+                candidate, caption_start, caption_end, start_i
+            )
+            trial_risks = list(
+                detect_caption_sequence_risks(
+                    tokens,
+                    trial,
+                    hard_width_px=hard_width,
+                ).get("actionable_issues")
+                or []
+            )
+            local_risks: list[dict[str, Any]] = []
+            hard_risks: list[dict[str, Any]] = []
+            for risk in trial_risks:
+                source_range = risk.get("source_range") or []
+                boundary_end = risk.get("boundary_end_i")
+                touches_boundary = (
+                    boundary_end is not None
+                    and start_i - 1 <= int(boundary_end) <= end_i
+                )
+                touches_source = False
+                hard_touches_source = False
+                if len(source_range) == 2:
+                    touches_source = (
+                        int(source_range[1]) >= max(0, start_i - 1)
+                        and int(source_range[0]) <= min(len(tokens) - 1, end_i + 1)
+                    )
+                    hard_touches_source = (
+                        int(source_range[1]) >= start_i
+                        and int(source_range[0]) <= end_i
+                    )
+                touches = touches_boundary or touches_source
+                if not touches:
+                    continue
+                if _is_hard_caption_issue(risk):
+                    # A neighboring caption may already have its own hard
+                    # overflow task. It must not invalidate every candidate in
+                    # this disjoint window.
+                    if touches_boundary or hard_touches_source:
+                        hard_risks.append(risk)
+                else:
+                    local_risks.append({
+                        "type": str(risk.get("type") or ""),
+                        "category": str(risk.get("category") or ""),
+                        "left": str(risk.get("left") or ""),
+                        "right": str(risk.get("right") or ""),
+                        "reason": str(risk.get("reason") or "")[:300],
+                    })
+            if hard_risks:
+                continue
+            physical_candidates.append({
+                **candidate,
+                "physical_validation": "passed",
+                "soft_risks": local_risks,
+            })
+        return {
+            "caption_start": caption_start,
+            "caption_end": caption_end,
+            "start_i": start_i,
+            "end_i": end_i,
+            "span_issues": span_issues,
+            "hard_issues": hard_issues,
+            "raw_count": len(raw_candidates),
+            "pixel_count": len(renderable),
+            "candidates": physical_candidates,
+        }
+
+    def expanded_range(
+        caption_start: int,
+        caption_end: int,
+        *,
+        minimum_start: int,
+        maximum_end: int,
+    ) -> tuple[int, int, int]:
+        expansion_count = 0
+        while True:
+            bundle = candidate_bundle(caption_start, caption_end)
+            candidates = bundle["candidates"]
+            needs_more_context = (
+                not candidates
+                or all(candidate.get("soft_risks") for candidate in candidates)
+            )
+            if not needs_more_context:
+                return caption_start, caption_end, expansion_count
+            options = [
+                (
+                    max(minimum_start, caption_start - 1),
+                    min(maximum_end, caption_end + 1),
+                ),
+                (max(minimum_start, caption_start - 1), caption_end),
+                (caption_start, min(maximum_end, caption_end + 1)),
+            ]
+            selected: tuple[int, int] | None = None
+            for next_start, next_end in options:
+                if (next_start, next_end) == (caption_start, caption_end):
+                    continue
+                if next_end - next_start + 1 > 5:
+                    continue
+                token_start, token_end = span_source_range(next_start, next_end)
+                if token_end - token_start + 1 > 64:
+                    continue
+                selected = (next_start, next_end)
+                break
+            if selected is None:
+                return caption_start, caption_end, expansion_count
+            caption_start, caption_end = selected
+            expansion_count += 1
+
+    # Each task may expand only into the unused gap before the next task. This
+    # keeps windows disjoint and preserves the 5-caption/64-token ceiling.
+    base_spans = [list(span) for span in merged_spans]
+    expanded_spans: list[list[int]] = []
+    for span_index, (caption_start, caption_end) in enumerate(base_spans):
+        minimum_start = (
+            base_spans[span_index - 1][1] + 1 if span_index else 0
+        )
+        maximum_end = (
+            base_spans[span_index + 1][0] - 1
+            if span_index + 1 < len(base_spans)
+            else len(captions) - 1
+        )
+        next_start, next_end, count = expanded_range(
+            caption_start,
+            caption_end,
+            minimum_start=minimum_start,
+            maximum_end=maximum_end,
+        )
+        expanded_spans.append([next_start, next_end])
+        diagnostics["window_expansion_count"] += count
+    merged_spans = expanded_spans
+
+    task_specs: list[dict[str, Any]] = []
+    failures: list[dict[str, Any]] = []
+    for caption_start, caption_end in merged_spans:
+        bundle = candidate_bundle(caption_start, caption_end)
+        candidates = list(bundle["candidates"])
+        diagnostics["original_candidate_count"] += int(bundle["raw_count"])
+        diagnostics["pixel_valid_candidate_count"] += int(bundle["pixel_count"])
+        diagnostics["physical_valid_candidate_count"] += len(candidates)
+        diagnostics["candidate_soft_risk_count"] += sum(
+            1 for candidate in candidates if candidate.get("soft_risks")
+        )
+        span_issues = list(bundle["span_issues"])
+        hard_issues = list(bundle["hard_issues"])
+        repair_ids = [
+            str(
+                issue.get("repair_id")
+                or f"R{int(issue.get('caption_number') or 0):04d}"
+            )
+            for issue in span_issues
+        ]
+        repair_id = "+".join(repair_ids)
+        if hard_issues and not candidates:
+            text = "".join(
+                str(token.get("display_text") or token.get("text") or "")
+                for token in tokens[bundle["start_i"] : bundle["end_i"] + 1]
+            )
+            conflict = _unbreakable_caption_conflict(
+                tokens,
+                bundle["start_i"],
+                bundle["end_i"],
+                layout_context=layout_context,
+                hard_width=hard_width,
+            )
+            if conflict:
+                reason = (
+                    "无物理路径：单个不可拆单元"
+                    f"“{conflict['text']}”本身为{conflict['visible_characters']}字/"
+                    f"{conflict['width_px']:.1f}px，超过"
+                    f"{MAX_AUTO_CAPTION_CHARACTERS}字/{hard_width:.1f}px；"
+                    f"保护来源={conflict['source']}"
+                )
+            else:
+                reason = (
+                    "无物理路径：候选图无法在不拆 ASR token、业务词、连续英文或"
+                    f"数字单位的条件下完整覆盖“{text[:80]}”；"
+                    "这不是语义风险，请检查token或预设容量冲突"
+                )
+            failure = {
+                "error_type": "physical_path_unavailable",
+                "repair_id": repair_id,
+                "caption_range": [caption_start + 1, caption_end + 1],
+                "source_indices": [bundle["start_i"], bundle["end_i"]],
+                "reason": reason,
+            }
+            failures.append(failure)
+            diagnostics["physical_failures"].append(failure)
+            continue
+        if not candidates and not hard_issues:
+            # A physically valid current plan with only advisory risks needs no
+            # alternate plan in order for Flash to choose KEEP_CURRENT.
+            candidates = []
+        context_before = [
+            {
+                "caption_number": index + 1,
+                "text": str(
+                    captions[index].get("display_text")
+                    or captions[index].get("text")
+                    or ""
+                ),
+            }
+            for index in range(max(0, caption_start - 2), caption_start)
+        ]
+        context_after = [
+            {
+                "caption_number": index + 1,
+                "text": str(
+                    captions[index].get("display_text")
+                    or captions[index].get("text")
+                    or ""
+                ),
+            }
+            for index in range(caption_end + 1, min(len(captions), caption_end + 3))
+        ]
+        task_specs.append({
+            "repair_id": repair_id,
+            "repair_ids": repair_ids,
+            "caption_range": [caption_start + 1, caption_end + 1],
+            "source_indices": [bundle["start_i"], bundle["end_i"]],
+            "context_before": context_before,
+            "current_segments": [
+                {
+                    "caption_number": index + 1,
+                    "text": str(
+                        captions[index].get("display_text")
+                        or captions[index].get("text")
+                        or ""
+                    ),
+                    "pause_after_ms": _caption_pause_after_ms(
+                        tokens,
+                        int(captions[index].get("source_indices", [0, 0])[-1]),
+                    ),
+                    "prosody": _caption_prosody_after(
+                        tokens,
+                        int(captions[index].get("source_indices", [0, 0])[-1]),
+                    ),
+                }
+                for index in range(caption_start, caption_end + 1)
+            ],
+            "context_after": context_after,
+            "issues": span_issues,
+            "candidates": candidates,
+            "must_change": bool(hard_issues),
+        })
+
+    diagnostics["task_count"] = len(task_specs)
+    if failures or not task_specs:
+        return {
+            "version": CAPTION_SEQUENCE_BATCH_REPAIR_VERSION,
+            "repairs": [],
+            "rejections": [],
+            "complete": not failures,
+            "failures": failures,
+            "usage": _empty_usage(),
+            "api_calls": 0,
+            "latency_ms": round((time.perf_counter() - started) * 1000),
+            "model": model,
+            "decision_traces": [],
+            "request_source": {},
+            "diagnostics": diagnostics,
+        }
+
+    readable_parts: list[str] = []
+    for token_index, token in enumerate(tokens):
+        readable_parts.append(str(token.get("display_text") or token.get("text") or ""))
+        pause_ms = _caption_pause_after_ms(tokens, token_index)
+        if pause_ms >= 100:
+            readable_parts.append(f"[{pause_ms / 1000:.1f}s]")
+    common_source = {
+        "full_transcript": "".join(readable_parts),
+        "current_captions": [
+            {
+                "caption_number": index + 1,
+                "text": str(
+                    caption.get("display_text")
+                    or caption.get("text")
+                    or ""
+                ),
+            }
+            for index, caption in enumerate(captions)
+        ],
+    }
+
+    def public_task(task: dict[str, Any]) -> dict[str, Any]:
+        public_candidates: list[dict[str, Any]] = []
+        boundary_evidence: dict[str, dict[str, Any]] = {}
+        for candidate in task.get("candidates") or []:
+            risk_codes: list[str] = []
+            for risk in candidate.get("soft_risks") or []:
+                code = str(
+                    risk.get("category") or risk.get("type") or "semantic"
+                )
+                if code not in risk_codes:
+                    risk_codes.append(code)
+                if len(risk_codes) >= 4:
+                    break
+            segments = list(candidate.get("segments") or [])
+            for segment in segments[:-1]:
+                end_key = str(int(segment.get("end_i") or 0))
+                boundary_evidence[end_key] = {
+                    "pause_after_ms": int(segment.get("pause_after_ms") or 0),
+                    "prosody_strength": str(
+                        segment.get("prosody_strength") or "none"
+                    ),
+                }
+            public_candidates.append({
+                "choice_id": str(candidate.get("choice_id") or ""),
+                "segments": [
+                    {"text": str(segment.get("text") or "")}
+                    for segment in segments
+                ],
+                "boundary_end_ids": [
+                    int(segment.get("end_i") or 0)
+                    for segment in segments[:-1]
+                ],
+                "soft_risks": risk_codes,
+            })
+        return {
+            "repair_id": str(task.get("repair_id") or ""),
+            "repair_ids": list(task.get("repair_ids") or []),
+            "caption_range": list(task.get("caption_range") or []),
+            "context_before": list(task.get("context_before") or []),
+            "current_segments": list(task.get("current_segments") or []),
+            "context_after": list(task.get("context_after") or []),
+            "issues": [
+                {
+                    "type": str(issue.get("type") or ""),
+                    "category": str(issue.get("category") or ""),
+                    "reason": str(issue.get("reason") or "")[:300],
+                }
+                for issue in task.get("issues") or []
+            ],
+            "boundary_evidence": boundary_evidence,
+            "candidates": public_candidates,
+            "must_change": bool(task.get("must_change")),
+        }
+
+    def chunk_tasks(values: list[dict[str, Any]]) -> list[list[dict[str, Any]]]:
+        chunks: list[list[dict[str, Any]]] = []
+        current: list[dict[str, Any]] = []
+        base_chars = len(json.dumps(
+            common_source,
+            ensure_ascii=False,
+            separators=(",", ":"),
+        ))
+        current_chars = base_chars
+        for task in values:
+            # Chinese JSON averages roughly 3-4 characters per input token.
+            task_chars = len(json.dumps(
+                public_task(task),
+                ensure_ascii=False,
+                separators=(",", ":"),
+            ))
+            if current and (len(current) >= 20 or current_chars + task_chars > 42000):
+                chunks.append(current)
+                current = []
+                current_chars = base_chars
+            current.append(task)
+            current_chars += task_chars
+        if current:
+            chunks.append(current)
+        return chunks
+
+    usage = _empty_usage()
+    decision_traces: list[dict[str, Any]] = []
+    decisions: dict[str, dict[str, Any]] = {}
+    protocol_errors: dict[str, str] = {}
+    api_calls = 0
+
+    def call_task_chunk(
+        task_chunk: list[dict[str, Any]],
+        *,
+        selected_model: str,
+        stage: str,
+        previous_errors: dict[str, str] | None = None,
+    ) -> tuple[list[dict[str, Any]], dict[str, str], SemanticStageError | None]:
+        nonlocal usage, api_calls
+        source = {
+            **common_source,
+            "tasks": [public_task(task) for task in task_chunk],
+            "stage": stage,
+        }
+        if previous_errors:
+            source["validation_feedback"] = previous_errors
+        try:
+            payload, trace = _call_json_with_retry(
+                base_url,
+                api_key=api_key,
+                model=selected_model,
+                system_prompt=(
+                    CAPTION_SEQUENCE_BATCH_REPAIR_PROMPT
+                    + (
+                        "\n这是 Flash 连续两次未能合法回答后的疑难升级。"
+                        "请逐项从同一候选中作出合法选择，不得重写文字。"
+                        if stage == "pro_escalation"
+                        else ""
+                    )
+                ),
+                user_payload={
+                    "version": CAPTION_SEQUENCE_BATCH_REPAIR_VERSION,
+                    "source": source,
+                },
+                timeout=timeout,
+                reasoning_effort=(
+                    reasoning_effort if stage == "pro_escalation" else "disabled"
+                ),
+                validator=lambda value: (
+                    None
+                    if isinstance(value, dict)
+                    else (_ for _ in ()).throw(ValueError("响应必须是 JSON 对象"))
+                ),
+                max_attempts=1,
+            )
+        except SemanticStageError as exc:
+            usage = _add_usage(usage, exc.usage)
+            api_calls += int(exc.attempt_count or 1)
+            return [], {
+                str(task["repair_id"]): str(exc)[:800]
+                for task in task_chunk
+            }, exc
+        trace["stage"] = stage
+        decision_traces.append(trace)
+        usage = _add_usage(usage, trace.get("usage") or {})
+        api_calls += int(trace.get("attempt_count") or 1)
+        valid, errors = _normalize_caption_sequence_batch_partial(payload, task_chunk)
+        return valid, errors, None
+
+    diagnostics["batch_count"] = len(chunk_tasks(task_specs))
+    unresolved: dict[str, dict[str, Any]] = {
+        str(task["repair_id"]): task for task in task_specs
+    }
+    fatal_error: SemanticStageError | None = None
+    for chunk in chunk_tasks(task_specs):
+        valid, errors, call_error = call_task_chunk(
+            chunk, selected_model=model, stage="flash_initial"
+        )
+        for decision in valid:
+            decision["_decision_stage"] = "flash_initial"
+            decisions[str(decision["repair_id"])] = decision
+            unresolved.pop(str(decision["repair_id"]), None)
+        protocol_errors.update(errors)
+        if call_error is not None and call_error.fatal:
+            fatal_error = call_error
+            break
+
+    if fatal_error is None and unresolved:
+        diagnostics["flash_retry_count"] = 1
+        retry_tasks = list(unresolved.values())
+        for chunk in chunk_tasks(retry_tasks):
+            feedback = {
+                str(task["repair_id"]): protocol_errors.get(
+                    str(task["repair_id"]), "上次响应未通过协议"
+                )
+                for task in chunk
+            }
+            valid, errors, call_error = call_task_chunk(
+                chunk,
+                selected_model=model,
+                stage="flash_retry",
+                previous_errors=feedback,
+            )
+            for decision in valid:
+                decision["_decision_stage"] = "flash_retry"
+                decisions[str(decision["repair_id"])] = decision
+                unresolved.pop(str(decision["repair_id"]), None)
+                protocol_errors.pop(str(decision["repair_id"]), None)
+            protocol_errors.update(errors)
+            if call_error is not None and call_error.fatal:
+                fatal_error = call_error
+                break
+
+    pro_model = str(reasoning_model or "").strip()
+    if fatal_error is None and unresolved and pro_model:
+        diagnostics["pro_escalation_count"] = len(unresolved)
+        escalation_tasks = list(unresolved.values())
+        for chunk in chunk_tasks(escalation_tasks):
+            feedback = {
+                str(task["repair_id"]): protocol_errors.get(
+                    str(task["repair_id"]), "Flash 两次响应均不合法"
+                )
+                for task in chunk
+            }
+            valid, errors, call_error = call_task_chunk(
+                chunk,
+                selected_model=pro_model,
+                stage="pro_escalation",
+                previous_errors=feedback,
+            )
+            for decision in valid:
+                decision["_decision_stage"] = "pro_escalation"
+                decisions[str(decision["repair_id"])] = decision
+                unresolved.pop(str(decision["repair_id"]), None)
+                protocol_errors.pop(str(decision["repair_id"]), None)
+            protocol_errors.update(errors)
+            if call_error is not None and call_error.fatal:
+                fatal_error = call_error
+                break
+
+    if unresolved:
+        error_type = (
+            "external_dependency_failure"
+            if fatal_error is not None
+            else "pro_escalation_failure"
+            if pro_model
+            else "flash_protocol_failure"
+        )
+        failures.extend({
+            "error_type": error_type,
+            "repair_id": repair_id,
+            "caption_range": task["caption_range"],
+            "reason": protocol_errors.get(
+                repair_id,
+                "Flash 连续两次未合法选择，且未配置 Pro 疑难模型",
+            ),
+        } for repair_id, task in unresolved.items())
+
+    repairs: list[dict[str, Any]] = []
+    rejections: list[dict[str, Any]] = []
+    for task in task_specs:
+        decision = decisions.get(str(task["repair_id"]))
+        if decision is None:
+            continue
+        if decision["choice_id"] == "KEEP_CURRENT":
+            rejections.append({
+                "repair_ids": task["repair_ids"],
+                "repair_id": task["repair_id"],
+                "caption_range": task["caption_range"],
+                "choice_id": "KEEP_CURRENT",
+                "confidence": float(decision["confidence"]),
+                "reason": str(decision["reason"]),
+                "decision_source": "ai_kept_soft_risk",
+                "request_source": task,
+            })
+            continue
+        selected = next(
+            candidate
+            for candidate in task["candidates"]
+            if str(candidate.get("choice_id") or "") == decision["choice_id"]
+        )
+        repairs.append({
+            "repair_ids": task["repair_ids"],
+            "repair_id": task["repair_id"],
+            "caption_range": task["caption_range"],
+            "source_indices": task["source_indices"],
+            "segments": [
+                {"text": segment["text"], "end_i": int(segment["end_i"])}
+                for segment in selected["segments"]
+            ],
+            "choice_id": decision["choice_id"],
+            "confidence": float(decision["confidence"]),
+            "reason": str(decision["reason"]),
+            "decision_source": (
+                "pro_difficult_reselection"
+                if decision.get("_decision_stage") == "pro_escalation"
+                else "flash_batched_reselection"
+            ),
+            "request_source": task,
+        })
+    return {
+        "version": CAPTION_SEQUENCE_BATCH_REPAIR_VERSION,
+        "repairs": repairs,
+        "rejections": rejections,
+        "complete": not failures,
+        "failures": failures,
+        "usage": usage,
+        "api_calls": api_calls,
+        "latency_ms": round((time.perf_counter() - started) * 1000),
+        "model": model,
+        "reasoning_model": pro_model,
+        "decision_traces": decision_traces,
+        "request_source": {
+            **common_source,
+            "tasks": [public_task(task) for task in task_specs],
+        },
+        "diagnostics": diagnostics,
     }
 
 

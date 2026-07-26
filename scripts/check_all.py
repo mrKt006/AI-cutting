@@ -56,6 +56,7 @@ def main() -> int:
         ("Editor timeline plan", [py, "scripts/check_editor_timeline.py"]),
         ("Transcript document", [py, "scripts/check_transcript_document.py"]),
         ("Transcript alignment", [py, "scripts/check_transcript_alignment.py"]),
+        ("ASR inline hotwords", [py, "scripts/check_asr_hotwords.py"]),
         ("Pause checkpoints", [py, "scripts/check_pause_checkpoints.py"]),
         ("Pipeline resume", [py, "scripts/check_pipeline_resume.py"]),
         ("Render profile compatibility", [py, "scripts/check_render_profiles.py"]),

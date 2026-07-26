@@ -8,11 +8,13 @@ import urllib.error
 import urllib.request
 from typing import Any
 
+from caption_prompt_policy import CAPTION_DEPENDENCY_PRINCIPLES
+
 
 MARKDOWN_PROTOCOL_VERSION = "anchored-markdown-v2"
-MARKDOWN_SEMANTIC_PROMPT_VERSION = "2026-07-24-anchored-markdown-semantic-v7"
+MARKDOWN_SEMANTIC_PROMPT_VERSION = "2026-07-26-anchored-markdown-semantic-v8"
 MARKDOWN_TOKEN_BINDING_VERSION = "2026-07-24-token-binding-v2"
-MARKDOWN_CAPTION_PROMPT_VERSION = "2026-07-25-boundary-id-caption-v11-global-repair"
+MARKDOWN_CAPTION_PROMPT_VERSION = "2026-07-26-boundary-id-caption-v14-dependency-direction"
 SEMANTIC_PAUSE_MARKER_MS = 450
 SEMANTIC_LINE_SPLIT_PAUSE_MS = 1000
 SEMANTIC_LINE_CAPACITY_SLACK = 24
@@ -46,6 +48,7 @@ SEMANTIC_MARKDOWN_PROMPT = """你是中文口播视频的语义剪辑导演。�
 10.两句话，意思一样，但有一句更详细补充了更多别的信息，这需要考虑是否是因为前一句说错了，这是后补的一句更完整的话，如果是则需要删除前一句不完整的话。
 11. 对“同一疑问/引导框架说到一半→明显停顿→从同一框架重新开始”的链，若后一句完成了前一句的表达任务，必须删除前一句从框架起点到停顿前的完整失败版本；禁止只删两遍之间不同的名词，留下“是不是有一个、我们有个、如果这个”等悬空残片。
 12. 识别“重复表达链”：若同一个意思连续说了两次或更多次，表达可以完全相同，也可以是逐次修正、补全或换一种近似说法；只要删除前面的版本后，剩下的口播在语义、事实和上下文上仍然完整通畅，就删除链中此前的所有版本，只保留最后一个成功版本。这里的“最后一个”不是输入中的最后一句，而是这条重复表达链的末项：它的下一句已经不再重复或近似表达同一个意思，而是继续讲新的内容。即使前面的某一版单独看语法完整，只要它没有最后一版之外的独立信息或语篇作用，也属于被后文取代的重说，必须删除。
+13. 识别独立口头填充词：若“哎、呃、嗯、啊”等单独出现，删除它以后事实、句意、衔接和说话语气都不改变，它就是无意义填充，必须连同该字完整删除。若它承担明确的回答、否定、提醒、呼唤、转折或情绪作用，例如“嗯，我同意”“哎，你别走”，则必须保留。判断依据是它在当前表达中的作用，不是针对某个固定字一律删除。
 """
 
 CAPTION_MARKDOWN_PROMPT = """你是中文口播视频的最终字幕断句导演。你独立完成这一次断句，不存在后续模型替你审校。输入已经完成纠错和删词，是唯一不可改写的事实源。
@@ -77,7 +80,7 @@ NO_BREAK
 9. 同词重复不等于坏断句。若前后承担不同句法作用或构成强调、递进、对比，必须保持自然表达，例如“播放量从来不是重点 / 重点是客户”。
 10. 第一条和最后一条也必须自然；一条字幕若只有依附性成分，即使它具有语气作用或位于整段末尾，也仍然属于无效断句。
 11. 输出前按所选编号还原全文：逐条复算字符数，结合真实停顿连续朗读相邻两条，并检查最后一条。发现超长、拆词、歧义、回读或孤字就重新选择编号。
-"""
+""" + "\n\n" + CAPTION_DEPENDENCY_PRINCIPLES
 
 _LINE_RE = re.compile(r"^@(M|C)(\d{4})\s+(.*)$")
 _PAUSE_RE = re.compile(r"\[(\d+(?:\.\d+)?)s\]")

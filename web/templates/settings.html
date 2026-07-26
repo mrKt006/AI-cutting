@@ -144,11 +144,24 @@
 
           <fieldset>
             <legend>业务词典</legend>
-            <label class="field field-wide">
-              <span>产品、人名与行业词</span>
-              <textarea name="business_terms" rows="5" placeholder="每行一个词，例如：获客体系&#10;企业微信&#10;产品信息">{{ settings.business_terms_text }}</textarea>
-              <small class="field-note">帮助语音识别和 Pro 保护关键名词；可以留空。</small>
-            </label>
+            <div class="field field-wide">
+              <span id="business-terms-label">产品、人名与行业词</span>
+              <textarea id="business-terms-source" name="business_terms" rows="5" aria-labelledby="business-terms-label" aria-describedby="business-terms-help" placeholder="每行一个词，例如：获客体系&#10;企业微信&#10;产品信息">{{ settings.business_terms_text }}</textarea>
+              <div class="term-editor" id="business-terms-editor" hidden>
+                <div class="term-entry-row">
+                  <input id="business-term-input" type="text" maxlength="9" placeholder="输入一个词，例如：聚逗" autocomplete="off" aria-describedby="business-term-status">
+                  <button id="business-term-add" class="ghost-button" type="button">添加词语</button>
+                </div>
+                <div class="term-list-meta">
+                  <strong id="business-term-count">0 个词语</strong>
+                  <span>点击词语右侧按钮即可删除</span>
+                </div>
+                <ul class="term-list" id="business-term-list" aria-labelledby="business-terms-label"></ul>
+                <p class="term-empty" id="business-term-empty">还没有词语。加入品牌、产品、人名或容易识别错的行业词。</p>
+                <p class="term-editor-status" id="business-term-status" aria-live="polite"></p>
+              </div>
+              <small class="field-note" id="business-terms-help">未配置火山热词表时，这些词会直接作为 context 热词传给豆包 ASR，同时供 Pro 纠错和保护关键名词。每个词少于 10 个字，不要添加“的、是”等普通词。</small>
+            </div>
           </fieldset>
 
           <fieldset>
@@ -178,6 +191,107 @@
     </main>
   </div>
   <script>
+    const businessTermsSource = document.getElementById("business-terms-source");
+    const businessTermsEditor = document.getElementById("business-terms-editor");
+    const businessTermInput = document.getElementById("business-term-input");
+    const businessTermAdd = document.getElementById("business-term-add");
+    const businessTermList = document.getElementById("business-term-list");
+    const businessTermCount = document.getElementById("business-term-count");
+    const businessTermEmpty = document.getElementById("business-term-empty");
+    const businessTermStatus = document.getElementById("business-term-status");
+
+    if (businessTermsSource && businessTermsEditor && businessTermInput && businessTermList) {
+      const normalizeTerm = (value) => String(value || "").trim().replace(/\s+/g, " ");
+      let businessTerms = businessTermsSource.value
+        .split(/[\r\n,，]+/)
+        .map(normalizeTerm)
+        .filter((term, index, terms) => term && terms.indexOf(term) === index);
+
+      const syncBusinessTerms = () => {
+        businessTermsSource.value = businessTerms.join("\n");
+      };
+
+      const renderBusinessTerms = () => {
+        businessTermList.replaceChildren();
+        businessTerms.forEach((term) => {
+          const item = document.createElement("li");
+          item.className = "term-chip";
+
+          const text = document.createElement("span");
+          text.textContent = term;
+
+          const remove = document.createElement("button");
+          remove.type = "button";
+          remove.className = "term-chip-remove";
+          remove.setAttribute("aria-label", `删除词语“${term}”`);
+          remove.textContent = "×";
+          remove.addEventListener("click", () => {
+            businessTerms = businessTerms.filter((item) => item !== term);
+            syncBusinessTerms();
+            renderBusinessTerms();
+            businessTermStatus.textContent = `已删除“${term}”`;
+            businessTermInput.focus();
+          });
+
+          item.append(text, remove);
+          businessTermList.append(item);
+        });
+        businessTermCount.textContent = `${businessTerms.length} 个词语`;
+        businessTermEmpty.hidden = businessTerms.length > 0;
+      };
+
+      const addBusinessTerms = (values) => {
+        let added = 0;
+        let lastError = "";
+        values.forEach((value) => {
+          const term = normalizeTerm(value);
+          if (!term) return;
+          if (term.length >= 10) {
+            lastError = `“${term}”超过 9 个字，请缩短后再添加`;
+            return;
+          }
+          if (businessTerms.includes(term)) {
+            lastError = `“${term}”已经存在`;
+            return;
+          }
+          businessTerms.push(term);
+          added += 1;
+        });
+        syncBusinessTerms();
+        renderBusinessTerms();
+        businessTermStatus.textContent = added
+          ? `已添加 ${added} 个词语`
+          : lastError;
+        if (added) businessTermInput.value = "";
+      };
+
+      businessTermAdd?.addEventListener("click", () => {
+        addBusinessTerms([businessTermInput.value]);
+        businessTermInput.focus();
+      });
+      businessTermInput.addEventListener("keydown", (event) => {
+        if (event.key === "Enter" && !event.isComposing) {
+          event.preventDefault();
+          addBusinessTerms([businessTermInput.value]);
+        }
+      });
+      businessTermInput.addEventListener("paste", (event) => {
+        const text = event.clipboardData?.getData("text") || "";
+        if (!/[\r\n,，]/.test(text)) return;
+        event.preventDefault();
+        addBusinessTerms(text.split(/[\r\n,，]+/));
+      });
+      businessTermInput.addEventListener("input", () => {
+        businessTermStatus.textContent = "";
+      });
+      businessTermsSource.form?.addEventListener("submit", syncBusinessTerms);
+
+      businessTermsSource.hidden = true;
+      businessTermsEditor.hidden = false;
+      syncBusinessTerms();
+      renderBusinessTerms();
+    }
+
     const testLlmButton = document.getElementById("test-llm-btn");
     const testLlmStatus = document.getElementById("test-llm-status");
     testLlmButton?.addEventListener("click", async () => {

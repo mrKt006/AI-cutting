@@ -128,10 +128,10 @@ MAX_CONCURRENT_JOBS = max(1, min(4, int(_env_number("AI_CUTTING_MAX_CONCURRENT_J
 JOB_WORKER_SLOTS = threading.BoundedSemaphore(MAX_CONCURRENT_JOBS)
 
 PRESETS = {
-    "natural": {"label": "保守", "decision_label": "保留更多停顿", "noise": "-30dB", "min_silence": 0.45, "padding": 0.12, "auto_edit_mode": "conservative"},
-    "standard": {"label": "标准", "decision_label": "自然停顿裁切", "noise": "-28dB", "min_silence": 0.35, "padding": 0.10, "auto_edit_mode": "standard"},
-    "compact": {"label": "紧凑", "decision_label": "紧凑停顿裁切", "noise": "-26dB", "min_silence": 0.30, "padding": 0.08, "auto_edit_mode": "standard"},
-    "aggressive": {"label": "激进", "decision_label": "更少停顿保留", "noise": "-24dB", "min_silence": 0.25, "padding": 0.06, "auto_edit_mode": "aggressive"},
+    "natural": {"label": "保守", "decision_label": "较舒缓", "noise": "-30dB", "min_silence": 0.45, "padding": 0.12, "retained_pause_target": 0.20, "auto_edit_mode": "conservative"},
+    "standard": {"label": "标准", "decision_label": "自然紧凑", "noise": "-28dB", "min_silence": 0.35, "padding": 0.10, "retained_pause_target": 0.16, "auto_edit_mode": "standard"},
+    "compact": {"label": "紧凑", "decision_label": "节奏更快", "noise": "-26dB", "min_silence": 0.30, "padding": 0.08, "retained_pause_target": 0.12, "auto_edit_mode": "standard"},
+    "aggressive": {"label": "激进", "decision_label": "极少留白", "noise": "-24dB", "min_silence": 0.25, "padding": 0.06, "retained_pause_target": 0.10, "auto_edit_mode": "aggressive"},
 }
 
 STAGES = {
@@ -667,6 +667,9 @@ async def api_ai_lab_run(request: Request) -> dict[str, Any]:
         "reviews": semantic_decisions.get("reviews", []),
         "models": analysis.get("models", {}),
         "validation": validation,
+        "caption_repair_diagnostics": validation.get(
+            "caption_repair_diagnostics", {}
+        ),
         "layout_decision": analysis.get("layout_decision") or {},
         "production_gate": production_gate,
     }
@@ -1228,6 +1231,7 @@ async def create_job(
         "subtitle_source": "volcengine",
         "preset": preset,
         "auto_edit_mode": PRESETS[preset]["auto_edit_mode"],
+        "retained_pause_target": PRESETS[preset]["retained_pause_target"],
         "style_preset_id": style_preset["id"],
         "style_preset_name": style_preset["name"],
         "subtitle_delay": float(settings.get("subtitle_delay", -0.12)),
@@ -2231,6 +2235,8 @@ def _run_job(job_id: str) -> None:
                 str(preset["min_silence"]),
                 "--padding",
                 str(preset["padding"]),
+                "--retained-pause-target",
+                str(params.get("retained_pause_target", preset["retained_pause_target"])),
                 "--subtitle-delay",
                 str(params["subtitle_delay"]),
                 "--style-preset",

@@ -34,10 +34,21 @@ from llm_analysis import (  # noqa: E402
     apply_high_confidence_corrections,
     plan_verified_captions,
 )
+from caption_prompt_policy import CAPTION_DEPENDENCY_PRINCIPLES  # noqa: E402
 from caption_planner import (  # noqa: E402
+    CAPTION_SEQUENCE_BATCH_REPAIR_PROMPT,
     CAPTION_SEQUENCE_BATCH_REPAIR_VERSION,
+    _build_caption_sequence_choices,
+    apply_caption_sequence_repairs,
+    detect_caption_sequence_risks,
+    repair_caption_sequence_batch,
 )
-from main import _ai_removal_segments  # noqa: E402
+from main import (  # noqa: E402
+    _ai_removal_segments,
+    _merge_removed_segments,
+    _retained_dead_air_segments,
+)
+from cut_silence import Segment  # noqa: E402
 from make_subtitle import TimingSegment  # noqa: E402
 from subtitle_layout import build_layout_capacity  # noqa: E402
 
@@ -340,7 +351,18 @@ def check_boundary_id_protocol_is_immutable() -> None:
 
 
 def check_caption_prompt_is_context_first_without_syntax_deadlock() -> None:
-    assert MARKDOWN_CAPTION_PROMPT_VERSION.endswith("v11-global-repair")
+    assert MARKDOWN_CAPTION_PROMPT_VERSION.endswith("v14-dependency-direction")
+    assert MARKDOWN_SEMANTIC_PROMPT_VERSION.endswith("semantic-v8")
+    assert "独立口头填充词" in SEMANTIC_MARKDOWN_PROMPT
+    assert "嗯，我同意" in SEMANTIC_MARKDOWN_PROMPT
+    assert "禁止默认选择 P001" in CAPTION_SEQUENCE_BATCH_REPAIR_PROMPT
+    assert "动词与完成当前动作所必需的宾语" in CAPTION_SEQUENCE_BATCH_REPAIR_PROMPT
+    assert "pause=0ms、prosody=none" in CAPTION_SEQUENCE_BATCH_REPAIR_PROMPT
+    assert "从每条字幕的第一个字重新朗读" in CAPTION_DEPENDENCY_PRINCIPLES
+    assert "A的 / B" in CAPTION_DEPENDENCY_PRINCIPLES
+    assert "A / 的B" in CAPTION_DEPENDENCY_PRINCIPLES
+    assert CAPTION_DEPENDENCY_PRINCIPLES in CAPTION_MARKDOWN_PROMPT
+    assert CAPTION_DEPENDENCY_PRINCIPLES in CAPTION_SEQUENCE_BATCH_REPAIR_PROMPT
     assert "prosody=strong/medium" in CAPTION_MARKDOWN_PROMPT
     assert "停顿落在词组或未完成表达内部时仍不能机械切开" in CAPTION_MARKDOWN_PROMPT
     assert "不要因为主谓、动宾或定中关系跨字幕就机械合并" in CAPTION_MARKDOWN_PROMPT
@@ -349,11 +371,96 @@ def check_caption_prompt_is_context_first_without_syntax_deadlock() -> None:
 
 
 def check_semantic_prompt_keeps_last_successful_repeat() -> None:
-    assert MARKDOWN_SEMANTIC_PROMPT_VERSION.endswith("v7")
+    assert MARKDOWN_SEMANTIC_PROMPT_VERSION.endswith("v8")
     assert "识别“重复表达链”" in SEMANTIC_MARKDOWN_PROMPT
     assert "删除链中此前的所有版本，只保留最后一个成功版本" in SEMANTIC_MARKDOWN_PROMPT
     assert "它的下一句已经不再重复或近似表达同一个意思" in SEMANTIC_MARKDOWN_PROMPT
     assert "语义、事实和上下文上仍然完整通畅" in SEMANTIC_MARKDOWN_PROMPT
+
+
+def check_retained_dead_air_is_compressed_once() -> None:
+    tokens = (
+        {
+            "id": "u0001-w0001",
+            "text": "给你",
+            "start": 0.0,
+            "end": 0.1,
+        },
+        {
+            "id": "u0001-w0002",
+            "text": "一套方案",
+            "start": 2.5,
+            "end": 2.7,
+        },
+    )
+    segments = [TimingSegment(0.0, 2.7, "给你一套方案", tokens)]
+    removed, compiled = _retained_dead_air_segments(segments, set())
+    assert len(removed) == 1, removed
+    assert abs(removed[0].start - 0.18) < 0.001, removed
+    assert abs(removed[0].end - 2.42) < 0.001, removed
+    assert compiled[0]["source_gap_ms"] == 2400, compiled
+    assert compiled[0]["preserved_gap_ms"] == 160, compiled
+
+    short_tokens = (
+        {**tokens[0]},
+        {**tokens[1], "start": 0.4, "end": 0.6},
+    )
+    short_segments = [TimingSegment(0.0, 1.45, "给你一套方案", short_tokens)]
+    assert _retained_dead_air_segments(short_segments, set()) == ([], [])
+
+    deleted_middle = (
+        tokens[0],
+        {
+            "id": "u0001-w0002",
+            "text": "哎",
+            "start": 1.0,
+            "end": 1.1,
+        },
+        {
+            "id": "u0001-w0003",
+            "text": "一套方案",
+            "start": 2.5,
+            "end": 2.7,
+        },
+    )
+    deleted_segments = [TimingSegment(0.0, 2.7, "给你哎一套方案", deleted_middle)]
+    assert _retained_dead_air_segments(
+        deleted_segments, {"u0001-w0002"}
+    ) == ([], [])
+
+    merged = _merge_removed_segments(
+        [removed[0], Segment(0.5, 1.0)],
+        2.7,
+    )
+    assert len(merged) == 1, merged
+    assert abs(merged[0].start - 0.18) < 0.001, merged
+    assert abs(merged[0].end - 2.42) < 0.001, merged
+
+    edge_tokens = (
+        {
+            "id": "u0001-w0001",
+            "text": "开",
+            "start": 1.0,
+            "end": 1.1,
+        },
+        {
+            "id": "u0001-w0002",
+            "text": "始",
+            "start": 1.2,
+            "end": 2.0,
+        },
+    )
+    edge_segments = [TimingSegment(1.0, 2.0, "开始", edge_tokens)]
+    edge_removed, edge_compiled = _retained_dead_air_segments(
+        edge_segments,
+        set(),
+        duration=3.0,
+    )
+    assert edge_removed == [Segment(0.0, 0.84), Segment(2.16, 3.0)], edge_removed
+    assert [row["source"] for row in edge_compiled] == [
+        "leading_retained_token_gap",
+        "trailing_retained_token_gap",
+    ], edge_compiled
 
 
 class _FakeResponse:
@@ -968,11 +1075,379 @@ def check_closed_de_word_is_not_rejected_by_deterministic_guard() -> None:
         )
     assert result["status"] == "ok", result
     assert mocked.call_count == 2, mocked.call_count
+
+
     assert [row["display_text"] for row in result["captions"]] == [
         "这次调整的目的",
         "是帮助客户",
     ], result
     assert result["validation"]["local_boundary_repairs"] == 0, result
+
+
+def _one_caption(tokens: list[dict]) -> list[dict]:
+    text = "".join(str(token["text"]) for token in tokens)
+    return [{
+        "token_ids": [str(token["id"]) for token in tokens],
+        "text": text,
+        "display_text": text,
+        "source_indices": [0, len(tokens) - 1],
+        "width_px": 999.0,
+    }]
+
+
+def check_physical_candidates_survive_soft_semantic_risks() -> None:
+    for text in (
+        "所以我们自己的销售的方式也变了",
+        "目前我们的AI加文案的板块的知识库的体系",
+    ):
+        tokens = _tokens(list(text))
+        captions = _one_caption(tokens)
+        issues = detect_caption_sequence_risks(
+            tokens, captions, hard_width_px=374.0
+        )["actionable_issues"]
+        with (
+            patch(
+                "caption_planner._call_json_with_retry",
+                side_effect=_choose_batched_caption_candidates(),
+            ),
+            patch(
+                "llm_analysis._lexical_protected_breaks",
+                return_value=(set(), "test"),
+            ),
+        ):
+            result = repair_caption_sequence_batch(
+                tokens,
+                captions,
+                issues,
+                base_url="https://example.invalid/v1",
+                api_key="test-key",
+                model="deepseek-v4-flash",
+                reasoning_model="deepseek-v4-pro",
+                timeout=1,
+                layout={"hard_width_px": 374.0},
+            )
+        diagnostics = result["diagnostics"]
+        assert result["complete"], result
+        assert diagnostics["original_candidate_count"] > 0, diagnostics
+        assert diagnostics["physical_valid_candidate_count"] > 0, diagnostics
+        assert result["repairs"], result
+        repaired = apply_caption_sequence_repairs(
+            tokens,
+            captions,
+            result,
+            layout={"hard_width_px": 374.0},
+            style=None,
+            width=None,
+            height=None,
+        )
+        assert all(len(row["display_text"]) <= 11 for row in repaired), repaired
+
+
+def check_soft_risk_can_keep_current_plan() -> None:
+    tokens = _tokens(["让", "AI", "彻底", "的", "搞懂", "你的", "业务"])
+    captions = [
+        {
+            "token_ids": [row["id"] for row in tokens[:4]],
+            "text": "让AI彻底的",
+            "display_text": "让AI彻底的",
+            "source_indices": [0, 3],
+            "width_px": 100.0,
+        },
+        {
+            "token_ids": [row["id"] for row in tokens[4:]],
+            "text": "搞懂你的业务",
+            "display_text": "搞懂你的业务",
+            "source_indices": [4, 6],
+            "width_px": 100.0,
+        },
+    ]
+    issues = detect_caption_sequence_risks(tokens, captions)["actionable_issues"]
+
+    def keep_current(*_args, **kwargs):
+        task = kwargs["user_payload"]["source"]["tasks"][0]
+        payload = {
+            "version": CAPTION_SEQUENCE_BATCH_REPAIR_VERSION,
+            "decisions": [{
+                "repair_id": task["repair_id"],
+                "choice_id": "KEEP_CURRENT",
+                "confidence": 0.98,
+                "reason": "连续播放时语义自然，当前断法可以保留",
+            }],
+        }
+        return payload, {
+            "attempt_count": 1,
+            "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
+            "raw_response": json.dumps(payload, ensure_ascii=False),
+        }
+
+    with patch("caption_planner._call_json_with_retry", side_effect=keep_current):
+        result = repair_caption_sequence_batch(
+            tokens,
+            captions,
+            issues,
+            base_url="https://example.invalid/v1",
+            api_key="test-key",
+            model="deepseek-v4-flash",
+            reasoning_model="deepseek-v4-pro",
+            timeout=1,
+        )
+    assert result["complete"], result
+    assert not result["repairs"], result
+    assert result["rejections"][0]["choice_id"] == "KEEP_CURRENT", result
+
+
+def check_flash_protocol_failure_escalates_only_unresolved_to_pro() -> None:
+    caption_texts = [
+        "甲乙丙丁戊己庚辛壬癸子丑",
+        "中间内容一",
+        "中间内容二",
+        "中间内容三",
+        "中间内容四",
+        "中间内容五",
+        "天地玄黄宇宙洪荒日月盈昃",
+    ]
+    tokens = _tokens(list("".join(caption_texts)))
+    captions = []
+    cursor = 0
+    for text in caption_texts:
+        end_i = cursor + len(text) - 1
+        captions.append({
+            "token_ids": [row["id"] for row in tokens[cursor : end_i + 1]],
+            "text": text,
+            "display_text": text,
+            "source_indices": [cursor, end_i],
+            "width_px": 999.0 if len(text) > 11 else 100.0,
+        })
+        cursor = end_i + 1
+    issues = detect_caption_sequence_risks(tokens, captions)["actionable_issues"]
+    seen_models: list[str] = []
+    seen_task_counts: list[int] = []
+
+    def choose_on_pro(*_args, **kwargs):
+        seen_models.append(str(kwargs["model"]))
+        tasks = kwargs["user_payload"]["source"]["tasks"]
+        seen_task_counts.append(len(tasks))
+        decisions = []
+        if len(seen_models) == 1:
+            task = tasks[0]
+            decisions = [{
+                "repair_id": task["repair_id"],
+                "choice_id": task["candidates"][0]["choice_id"],
+                "confidence": 0.99,
+                "reason": "首个任务合法，另一个任务故意遗漏",
+            }]
+        elif kwargs["model"] == "deepseek-v4-pro":
+            decisions = [{
+                "repair_id": task["repair_id"],
+                "choice_id": task["candidates"][0]["choice_id"],
+                "confidence": 0.99,
+                "reason": "Pro 从物理合法候选中完成疑难选择",
+            } for task in tasks]
+        payload = {
+            "version": CAPTION_SEQUENCE_BATCH_REPAIR_VERSION,
+            "decisions": decisions,
+        }
+        return payload, {
+            "attempt_count": 1,
+            "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
+            "raw_response": json.dumps(payload, ensure_ascii=False),
+            "model": kwargs["model"],
+        }
+
+    with (
+        patch("caption_planner._call_json_with_retry", side_effect=choose_on_pro),
+        patch("llm_analysis._lexical_protected_breaks", return_value=(set(), "test")),
+    ):
+        result = repair_caption_sequence_batch(
+            tokens,
+            captions,
+            issues,
+            base_url="https://example.invalid/v1",
+            api_key="test-key",
+            model="deepseek-v4-flash",
+            reasoning_model="deepseek-v4-pro",
+            timeout=1,
+        )
+    assert result["complete"], result
+    assert seen_models == [
+        "deepseek-v4-flash",
+        "deepseek-v4-flash",
+        "deepseek-v4-pro",
+    ], seen_models
+    assert seen_task_counts == [2, 1, 1], seen_task_counts
+    assert result["diagnostics"]["flash_retry_count"] == 1, result
+    assert result["diagnostics"]["pro_escalation_count"] == 1, result
+
+
+def check_protected_phrase_can_break_before_or_after() -> None:
+    tokens = _tokens(["这", "是", "一", "段", "不可", "拆", "词组", "演示"])
+    with patch(
+        "llm_analysis._lexical_protected_breaks",
+        return_value=({4, 5}, "test"),
+    ):
+        candidates = _build_caption_sequence_choices(
+            tokens,
+            global_start_i=0,
+            current_internal_ends=set(),
+            forbidden_end_indices=set(),
+            required_internal_ranges=[],
+            limit=32,
+        )
+    assert candidates, candidates
+    internal_end_sets = [
+        {int(segment["end_i"]) for segment in candidate["segments"][:-1]}
+        for candidate in candidates
+    ]
+    assert all(not ({4, 5} & ends) for ends in internal_end_sets), internal_end_sets
+    assert any(3 in ends or 6 in ends for ends in internal_end_sets), internal_end_sets
+
+
+def check_pro_protocol_failure_blocks_with_specific_error() -> None:
+    tokens = _tokens(list("这是一个超过限制需要重新断开的字幕"))
+    captions = _one_caption(tokens)
+    issues = detect_caption_sequence_risks(tokens, captions)["actionable_issues"]
+
+    def empty_decisions(*_args, **_kwargs):
+        payload = {
+            "version": CAPTION_SEQUENCE_BATCH_REPAIR_VERSION,
+            "decisions": [],
+        }
+        return payload, {
+            "attempt_count": 1,
+            "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
+            "raw_response": json.dumps(payload, ensure_ascii=False),
+        }
+
+    with (
+        patch("caption_planner._call_json_with_retry", side_effect=empty_decisions),
+        patch("llm_analysis._lexical_protected_breaks", return_value=(set(), "test")),
+    ):
+        result = repair_caption_sequence_batch(
+            tokens,
+            captions,
+            issues,
+            base_url="https://example.invalid/v1",
+            api_key="test-key",
+            model="deepseek-v4-flash",
+            reasoning_model="deepseek-v4-pro",
+            timeout=1,
+        )
+    assert not result["complete"], result
+    assert result["failures"][0]["error_type"] == "pro_escalation_failure", result
+
+
+def check_only_true_unbreakable_overflow_is_physical_failure() -> None:
+    tokens = _tokens(["ABCDEFGHIJKL"])
+    captions = _one_caption(tokens)
+    issues = detect_caption_sequence_risks(tokens, captions)["actionable_issues"]
+    result = repair_caption_sequence_batch(
+        tokens,
+        captions,
+        issues,
+        base_url="https://example.invalid/v1",
+        api_key="test-key",
+        model="deepseek-v4-flash",
+        reasoning_model="deepseek-v4-pro",
+        timeout=1,
+    )
+    assert not result["complete"], result
+    failure = result["failures"][0]
+    assert failure["error_type"] == "physical_path_unavailable", failure
+    assert "单个不可拆单元" in failure["reason"], failure
+    assert result["api_calls"] == 0, result
+
+
+def check_final_caption_plan_cache_is_reused() -> None:
+    tokens = _tokens(list("这是一个完整句子"))
+    style = _analysis_style()
+    layout = build_layout_capacity(style, 1920, 1080)
+    semantic = "@M0001 " + "".join(token["text"] for token in tokens)
+    responses = [
+        (semantic, _trace("语义编辑", semantic)),
+        ("B4", _trace("字幕断句", "B4")),
+    ]
+    with tempfile.TemporaryDirectory() as temp_dir:
+        with patch(
+            "llm_analysis.call_markdown_model", side_effect=responses
+        ) as mocked:
+            first = analyze_transcript(
+                tokens,
+                base_url="https://example.invalid/v1",
+                model="deepseek-v4-flash",
+                api_key="test-key",
+                timeout=1,
+                layout=layout,
+                style=style,
+                width=1920,
+                height=1080,
+                fast_model="deepseek-v4-flash",
+                reasoning_model="deepseek-v4-pro",
+                protocol="anchored-markdown-v2",
+                cache_dir=temp_dir,
+            )
+            second = analyze_transcript(
+                tokens,
+                base_url="https://example.invalid/v1",
+                model="deepseek-v4-flash",
+                api_key="test-key",
+                timeout=1,
+                layout=layout,
+                style=style,
+                width=1920,
+                height=1080,
+                fast_model="deepseek-v4-flash",
+                reasoning_model="deepseek-v4-pro",
+                protocol="anchored-markdown-v2",
+                cache_dir=temp_dir,
+            )
+    assert first["status"] == "ok", first
+    assert second["status"] == "ok", second
+    assert mocked.call_count == 2, mocked.call_count
+    assert second["validation"]["final_plan_cache_hit"] is True, second
+
+
+def check_ten_minute_caption_only_uses_one_full_text_call() -> None:
+    tokens = _tokens(["字"] * 900)
+    for index, token in enumerate(tokens):
+        token["start"] = round(index * (2 / 3), 3)
+        token["end"] = round(token["start"] + 0.2, 3)
+    style = _analysis_style()
+    layout = build_layout_capacity(style, 1920, 1080)
+    boundary_ids = "\n".join(f"B{index}" for index in range(8, 900, 8))
+    with (
+        patch(
+            "llm_analysis.call_markdown_model",
+            return_value=(boundary_ids, _trace("字幕断句", boundary_ids)),
+        ) as mocked,
+        patch(
+            "llm_analysis.detect_caption_sequence_risks",
+            return_value={"actionable_issues": []},
+        ),
+        patch(
+            "llm_analysis._lexical_protected_breaks",
+            return_value=(set(), "test"),
+        ),
+    ):
+        result = plan_verified_captions(
+            tokens,
+            base_url="https://example.invalid/v1",
+            api_key="test-key",
+            fast_model="deepseek-v4-flash",
+            timeout=1,
+            layout=layout,
+            style=style,
+            width=1920,
+            height=1080,
+        )
+    assert result["status"] == "ok", result
+    assert mocked.call_count == 1, mocked.call_count
+    covered_ids = [
+        token_id
+        for caption in result["captions"]
+        for token_id in caption["token_ids"]
+    ]
+    assert covered_ids == [token["id"] for token in tokens], len(covered_ids)
+    assert all(len(row["display_text"]) <= 11 for row in result["captions"]), result
 
 
 def check_caption_only_reflow_never_calls_semantic_model() -> None:
@@ -1028,6 +1503,7 @@ def main() -> int:
     check_boundary_id_protocol_is_immutable()
     check_caption_prompt_is_context_first_without_syntax_deadlock()
     check_semantic_prompt_keeps_last_successful_repeat()
+    check_retained_dead_air_is_compressed_once()
     check_empty_caption_response_retries_without_thinking()
     check_empty_response_error_identifies_stage()
     check_semantic_format_failure_is_repaired_by_ai_then_executed()
@@ -1039,6 +1515,14 @@ def main() -> int:
     check_dangling_caption_boundary_is_repaired_globally()
     check_dependent_caption_head_is_rejected_with_nearby_vetoes()
     check_closed_de_word_is_not_rejected_by_deterministic_guard()
+    check_physical_candidates_survive_soft_semantic_risks()
+    check_soft_risk_can_keep_current_plan()
+    check_flash_protocol_failure_escalates_only_unresolved_to_pro()
+    check_protected_phrase_can_break_before_or_after()
+    check_pro_protocol_failure_blocks_with_specific_error()
+    check_only_true_unbreakable_overflow_is_physical_failure()
+    check_final_caption_plan_cache_is_reused()
+    check_ten_minute_caption_only_uses_one_full_text_call()
     check_caption_only_reflow_never_calls_semantic_model()
     print("Anchored Markdown edit checks passed.")
     return 0

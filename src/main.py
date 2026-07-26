@@ -40,7 +40,10 @@ from volc_asr import extract_wav
 
 
 LLM_CACHE_DIR = Path(__file__).resolve().parents[1] / "web" / ".cache" / "llm"
-EDIT_PLAN_VERSION = 2
+EDIT_PLAN_VERSION = 4
+RETAINED_DEAD_AIR_THRESHOLD_SECONDS = 0.35
+RETAINED_DEAD_AIR_TARGET_SECONDS = 0.16
+RETAINED_DEAD_AIR_EDGE_GUARD_SECONDS = 0.08
 
 
 def parse_args() -> argparse.Namespace:
@@ -55,6 +58,12 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--noise", default="-30dB", help="silence threshold, e.g. -30dB")
     parser.add_argument("--min-silence", type=float, default=0.45, help="minimum silence duration in seconds")
     parser.add_argument("--padding", type=float, default=0.12, help="seconds kept around cut points")
+    parser.add_argument(
+        "--retained-pause-target",
+        type=float,
+        default=RETAINED_DEAD_AIR_TARGET_SECONDS,
+        help="final duration retained for long pauses between spoken tokens",
+    )
     parser.add_argument(
         "--subtitle-delay",
         type=float,
@@ -162,6 +171,11 @@ def main() -> int:
                     resource_id=args.volc_resource_id,
                     boosting_table_id=args.volc_boosting_table_id,
                     boosting_table_name=args.volc_boosting_table_name,
+                    business_terms=[
+                        line.strip()
+                        for line in str(args.business_terms or "").splitlines()
+                        if line.strip()
+                    ],
                 )
                 _save_checkpoint(checkpoint_dir, "asr", {"segments": _timing_segments_data(raw_segments), "response": raw_asr})
             _stage_checkpoint(args, "asr")
@@ -234,16 +248,41 @@ def main() -> int:
                 removed_token_ids = {str(item) for item in edit_checkpoint.get("removed_token_ids", [])}
                 analysis["applied_delete_ranges"] = edit_checkpoint.get("applied_delete_ranges", [])
                 analysis["skipped_delete_ranges"] = edit_checkpoint.get("skipped_delete_ranges", [])
+                analysis["compiled_pause_segments"] = edit_checkpoint.get("compiled_pause_segments", [])
             else:
                 ai_removed, removed_token_ids = _ai_removal_segments(aligned_segments, analysis, args.auto_edit_mode)
                 if args.no_cut:
                     removed_segments = []
                     keep_segments = [Segment(0.0, original_duration)]
+                    analysis["compiled_pause_segments"] = []
                 else:
-                    silences = detect_silences(video, args.noise, args.min_silence)
-                    _, silence_removed = build_keep_segments(original_duration, silences, args.padding)
+                    retained_pause_target = max(
+                        0.10,
+                        min(0.20, float(args.retained_pause_target)),
+                    )
+                    token_gap_removed, compiled_pause_segments = _retained_dead_air_segments(
+                        aligned_segments,
+                        removed_token_ids,
+                        duration=original_duration,
+                        target=retained_pause_target,
+                        edge_guard=retained_pause_target / 2.0,
+                    )
+                    analysis["compiled_pause_segments"] = compiled_pause_segments
+                    silences = detect_silences(
+                        video,
+                        args.noise,
+                        max(args.min_silence, RETAINED_DEAD_AIR_THRESHOLD_SECONDS),
+                    )
+                    _, silence_removed = build_keep_segments(
+                        original_duration,
+                        silences,
+                        retained_pause_target / 2.0,
+                    )
                     silence_removed = _protect_speech_from_silence(silence_removed, aligned_segments, removed_token_ids)
-                    removed_segments = _merge_removed_segments([*silence_removed, *ai_removed], original_duration)
+                    removed_segments = _merge_removed_segments(
+                        [*silence_removed, *token_gap_removed, *ai_removed],
+                        original_duration,
+                    )
                     keep_segments = _keep_from_removed(original_duration, removed_segments)
                 _save_checkpoint(
                     checkpoint_dir,
@@ -257,6 +296,7 @@ def main() -> int:
                         "applied_delete_ranges": analysis.get("applied_delete_ranges", []),
                         "skipped_delete_ranges": analysis.get("skipped_delete_ranges", []),
                         "compiled_delete_segments": analysis.get("compiled_delete_segments", []),
+                        "compiled_pause_segments": analysis.get("compiled_pause_segments", []),
                     },
                 )
             _stage_checkpoint(args, "edit_plan")
@@ -424,6 +464,7 @@ def main() -> int:
                             "ai_delete_ranges": analysis.get("applied_delete_ranges", []),
                             "skipped_ai_delete_ranges": analysis.get("skipped_delete_ranges", []),
                             "compiled_delete_segments": analysis.get("compiled_delete_segments", []),
+                            "compiled_pause_segments": analysis.get("compiled_pause_segments", []),
                         },
                         ensure_ascii=False,
                         indent=2,
@@ -509,6 +550,7 @@ def main() -> int:
                 "noise": args.noise,
                 "min_silence": args.min_silence,
                 "padding": args.padding,
+                "retained_pause_target": args.retained_pause_target,
                 "subtitle_delay": args.subtitle_delay,
                 "subtitle_source": "volcengine",
                 "output_basename": output_basename,
@@ -682,6 +724,17 @@ def _edit_plan_signature(
             "noise": str(getattr(args, "noise", "")),
             "min_silence": round(float(getattr(args, "min_silence", 0.0)), 3),
             "padding": round(float(getattr(args, "padding", 0.0)), 3),
+            "retained_pause_target": round(
+                float(
+                    getattr(
+                        args,
+                        "retained_pause_target",
+                        RETAINED_DEAD_AIR_TARGET_SECONDS,
+                    )
+                ),
+                3,
+            ),
+            "retained_dead_air_threshold": RETAINED_DEAD_AIR_THRESHOLD_SECONDS,
         },
     }
     encoded = json.dumps(payload, ensure_ascii=True, sort_keys=True, separators=(",", ":")).encode("utf-8")
@@ -1165,6 +1218,104 @@ def _merge_removed_segments(segments: list[Segment], duration: float) -> list[Se
     return [item for item in merged if item.duration >= 0.04]
 
 
+def _retained_dead_air_segments(
+    segments: list[TimingSegment],
+    removed_token_ids: set[str],
+    *,
+    duration: float | None = None,
+    threshold: float = RETAINED_DEAD_AIR_THRESHOLD_SECONDS,
+    target: float = RETAINED_DEAD_AIR_TARGET_SECONDS,
+    edge_guard: float = RETAINED_DEAD_AIR_EDGE_GUARD_SECONDS,
+) -> tuple[list[Segment], list[dict]]:
+    """Compress long gaps between adjacent retained ASR tokens.
+
+    Only originally adjacent tokens are considered. Gaps spanning AI-deleted
+    tokens are already closed by the semantic edit compiler and must not be
+    planned a second time.
+    """
+    tokens = flatten_segment_tokens(segments)
+    removed: list[Segment] = []
+    compiled: list[dict] = []
+    retained_each_side = max(float(edge_guard), float(target) / 2.0)
+    retained_indices = [
+        index
+        for index, token in enumerate(tokens)
+        if str(token.get("id") or "") not in removed_token_ids
+    ]
+    if not retained_indices:
+        return [], []
+
+    first = tokens[retained_indices[0]]
+    first_start = max(0.0, float(first.get("start") or 0.0))
+    if first_start > float(threshold):
+        cut_end = first_start - float(target)
+        if cut_end >= 0.04:
+            removed.append(Segment(0.0, cut_end))
+            compiled.append({
+                "id": f"pause-{len(compiled) + 1:04d}",
+                "left_token_id": "",
+                "right_token_id": str(first.get("id") or ""),
+                "source_gap_ms": round(first_start * 1000),
+                "preserved_gap_ms": round((first_start - cut_end) * 1000),
+                "start": 0.0,
+                "end": round(cut_end, 3),
+                "source": "leading_retained_token_gap",
+            })
+
+    for index in range(len(tokens) - 1):
+        left = tokens[index]
+        right = tokens[index + 1]
+        left_id = str(left.get("id") or "")
+        right_id = str(right.get("id") or "")
+        if left_id in removed_token_ids or right_id in removed_token_ids:
+            continue
+        left_end = max(0.0, float(left.get("end") or left.get("start") or 0.0))
+        right_start = max(left_end, float(right.get("start") or left_end))
+        gap = right_start - left_end
+        if gap <= float(threshold):
+            continue
+        cut_start = left_end + retained_each_side
+        cut_end = right_start - retained_each_side
+        if cut_end - cut_start < 0.04:
+            continue
+        removed.append(Segment(cut_start, cut_end))
+        compiled.append({
+            "id": f"pause-{len(compiled) + 1:04d}",
+            "left_token_id": left_id,
+            "right_token_id": right_id,
+            "source_gap_ms": round(gap * 1000),
+            "preserved_gap_ms": round((gap - (cut_end - cut_start)) * 1000),
+            "start": round(cut_start, 3),
+            "end": round(cut_end, 3),
+            "source": "adjacent_retained_token_gap",
+        })
+
+    if duration is not None:
+        last = tokens[retained_indices[-1]]
+        last_end = max(
+            0.0,
+            float(last.get("end") or last.get("start") or 0.0),
+        )
+        trailing_gap = max(0.0, float(duration) - last_end)
+        if trailing_gap > float(threshold):
+            cut_start = last_end + float(target)
+            if float(duration) - cut_start >= 0.04:
+                removed.append(Segment(cut_start, float(duration)))
+                compiled.append({
+                    "id": f"pause-{len(compiled) + 1:04d}",
+                    "left_token_id": str(last.get("id") or ""),
+                    "right_token_id": "",
+                    "source_gap_ms": round(trailing_gap * 1000),
+                    "preserved_gap_ms": round(
+                        (cut_start - last_end) * 1000
+                    ),
+                    "start": round(cut_start, 3),
+                    "end": round(float(duration), 3),
+                    "source": "trailing_retained_token_gap",
+                })
+    return removed, compiled
+
+
 def _protect_speech_from_silence(
     silences: list[Segment], segments: list[TimingSegment], removed_token_ids: set[str]
 ) -> list[Segment]:
@@ -1294,6 +1445,7 @@ def _transcribe_cut_video_with_volcengine(
     resource_id: str = DEFAULT_RESOURCE_ID,
     boosting_table_id: str = "",
     boosting_table_name: str = "",
+    business_terms: list[str] | None = None,
 ) -> tuple[list[TimingSegment], dict]:
 
     appid = appid or os.environ.get("VOLC_APP_ID")
@@ -1313,6 +1465,7 @@ def _transcribe_cut_video_with_volcengine(
         resource_id=resource_id,
         boosting_table_id=boosting_table_id,
         boosting_table_name=boosting_table_name,
+        business_terms=business_terms,
         words_per_line=words_per_line,
         max_lines=max_lines,
         timeout=timeout,
@@ -1394,6 +1547,11 @@ def _run_transcript_analysis(
             resource_id=str(args.volc_resource_id or DEFAULT_RESOURCE_ID),
             boosting_table_id=str(args.volc_boosting_table_id or ""),
             boosting_table_name=str(args.volc_boosting_table_name or ""),
+            business_terms=[
+                line.strip()
+                for line in str(args.business_terms or "").splitlines()
+                if line.strip()
+            ],
             timeout=min(float(args.volc_timeout), 180.0),
         )
 
@@ -1594,6 +1752,7 @@ def _build_automatic_quality_gate(
             "verified_deletions": len(analysis.get("applied_delete_ranges", [])),
             "unapplied_deletions": len(unapplied_direct_deletions),
             "compiled_delete_segments": len(analysis.get("compiled_delete_segments", [])),
+            "compiled_pause_segments": len(analysis.get("compiled_pause_segments", [])),
             "layout_fallbacks": len(fallback_chunks),
             "api_calls": int(analysis.get("api_calls", 0)),
             "caption_coverage": float(validation.get("caption_coverage", 0)),
