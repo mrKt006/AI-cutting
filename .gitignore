@@ -14,6 +14,7 @@ evaluation/*.local.json
 evaluation/diagnostics/
 web/static/style_previews/
 web/.cache/
+tools/ffmpeg/
 
 # Uploaded/generated media
 *.mp4

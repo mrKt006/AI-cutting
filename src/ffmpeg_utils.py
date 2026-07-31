@@ -1,21 +1,195 @@
 from __future__ import annotations
 
+import os
+import platform
+import shutil
 import subprocess
 from fractions import Fraction
+from functools import lru_cache
 from pathlib import Path
+from typing import Any
 
 from safe_json import loads_json
 
 
-def run(cmd: list[str]) -> subprocess.CompletedProcess[str]:
-    tool = Path(str(cmd[0])).name or str(cmd[0])
+ROOT = Path(__file__).resolve().parents[1]
+_MEDIA_TOOLS = {"ffmpeg", "ffprobe"}
+
+
+def _tool_basename(value: str) -> str:
+    return Path(value).stem.casefold()
+
+
+def _platform_tool_dir() -> str:
+    system = platform.system().casefold()
+    if system == "windows":
+        return "windows"
+    if system == "darwin":
+        return "macos"
+    return "linux"
+
+
+def _candidate_tool_dirs() -> list[Path]:
+    candidates: list[Path] = []
+    configured = str(os.environ.get("AI_CUTTING_FFMPEG_DIR") or "").strip()
+    if configured:
+        candidates.append(Path(configured).expanduser())
+    candidates.extend(
+        [
+            ROOT / "tools" / "ffmpeg" / _platform_tool_dir(),
+            ROOT / "tools" / "ffmpeg",
+        ]
+    )
+    if platform.system().casefold() == "windows":
+        local_app_data = Path(
+            os.environ.get("LOCALAPPDATA")
+            or Path.home() / "AppData" / "Local"
+        )
+        candidates.append(local_app_data / "Microsoft" / "WinGet" / "Links")
+        packages = local_app_data / "Microsoft" / "WinGet" / "Packages"
+        if packages.exists():
+            candidates.extend(packages.glob("Gyan.FFmpeg_*/*/bin"))
+            candidates.extend(packages.glob("BtbN.FFmpeg_*/*/bin"))
+    else:
+        candidates.extend(
+            [
+                Path("/opt/homebrew/bin"),
+                Path("/usr/local/bin"),
+                Path("/opt/local/bin"),
+                Path("/usr/bin"),
+            ]
+        )
+    for name in ("ffmpeg", "ffprobe"):
+        resolved = shutil.which(name)
+        if resolved:
+            candidates.append(Path(resolved).resolve().parent)
+
+    seen: set[str] = set()
+    result: list[Path] = []
+    for candidate in candidates:
+        try:
+            resolved = candidate.resolve()
+        except OSError:
+            continue
+        key = os.path.normcase(str(resolved))
+        if key in seen:
+            continue
+        seen.add(key)
+        result.append(resolved)
+    return result
+
+
+def _tool_path(directory: Path, name: str) -> Path:
+    suffix = ".exe" if platform.system().casefold() == "windows" else ""
+    return directory / f"{name}{suffix}"
+
+
+def _probe_tool_pair(directory: Path) -> tuple[bool, str, str]:
+    ffmpeg = _tool_path(directory, "ffmpeg")
+    ffprobe = _tool_path(directory, "ffprobe")
     try:
-        return subprocess.run(cmd, text=True, encoding="utf-8", errors="replace", capture_output=True, check=True)
+        pair_exists = ffmpeg.is_file() and ffprobe.is_file()
+    except OSError as exc:
+        return False, "", f"媒体工具路径不可访问：{exc}"
+    if not pair_exists:
+        return False, "", "FFmpeg 与 FFprobe 必须来自同一目录"
+    try:
+        version = subprocess.run(
+            [str(ffmpeg), "-version"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=8,
+            check=False,
+        )
+        probe = subprocess.run(
+            [str(ffprobe), "-version"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=8,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        return False, "", f"媒体工具无法执行：{exc}"
+    if version.returncode != 0 or probe.returncode != 0:
+        detail = version.stderr or probe.stderr or version.stdout or probe.stdout
+        return False, "", str(detail).strip().splitlines()[0][:180]
+    first_line = str(version.stdout or "").strip().splitlines()
+    return True, first_line[0] if first_line else "", ""
+
+
+@lru_cache(maxsize=1)
+def media_toolchain() -> dict[str, Any]:
+    failures: list[dict[str, str]] = []
+    for directory in _candidate_tool_dirs():
+        ready, version, error = _probe_tool_pair(directory)
+        if ready:
+            return {
+                "ready": True,
+                "directory": str(directory),
+                "ffmpeg": str(_tool_path(directory, "ffmpeg")),
+                "ffprobe": str(_tool_path(directory, "ffprobe")),
+                "version": version,
+                "error": "",
+                "failures": failures,
+            }
+        if directory.exists():
+            failures.append({"directory": str(directory), "error": error})
+    return {
+        "ready": False,
+        "directory": "",
+        "ffmpeg": "",
+        "ffprobe": "",
+        "version": "",
+        "error": "未找到可配对且可执行的 FFmpeg / FFprobe",
+        "failures": failures,
+    }
+
+
+def resolve_media_tool(name: str) -> str:
+    normalized = _tool_basename(name)
+    if normalized not in _MEDIA_TOOLS:
+        return name
+    toolchain = media_toolchain()
+    if not toolchain.get("ready"):
+        raise RuntimeError(str(toolchain.get("error") or "视频运行环境不可用"))
+    return str(toolchain[normalized])
+
+
+def clear_media_tool_cache() -> None:
+    media_toolchain.cache_clear()
+
+
+def run(cmd: list[str]) -> subprocess.CompletedProcess[str]:
+    resolved_cmd = list(cmd)
+    if resolved_cmd and _tool_basename(str(resolved_cmd[0])) in _MEDIA_TOOLS:
+        resolved_cmd[0] = resolve_media_tool(str(resolved_cmd[0]))
+    tool = Path(str(resolved_cmd[0])).name or str(resolved_cmd[0])
+    try:
+        return subprocess.run(
+            resolved_cmd,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            capture_output=True,
+            check=True,
+        )
     except OSError as exc:
         raise RuntimeError(f"{tool} 无法启动：{exc}") from exc
     except subprocess.CalledProcessError as exc:
-        stderr_lines = [line.strip() for line in str(exc.stderr or "").splitlines() if line.strip()]
-        stdout_lines = [line.strip() for line in str(exc.stdout or "").splitlines() if line.strip()]
+        stderr_lines = [
+            line.strip()
+            for line in str(exc.stderr or "").splitlines()
+            if line.strip()
+        ]
+        stdout_lines = [
+            line.strip()
+            for line in str(exc.stdout or "").splitlines()
+            if line.strip()
+        ]
         diagnostic = "\n".join((stderr_lines or stdout_lines)[-12:])
         if len(diagnostic) > 4000:
             diagnostic = diagnostic[-4000:]
@@ -27,9 +201,14 @@ def run(cmd: list[str]) -> subprocess.CompletedProcess[str]:
 
 def require_tool(name: str) -> None:
     try:
-        run([name, "-version"])
+        command = (
+            resolve_media_tool(name)
+            if _tool_basename(name) in _MEDIA_TOOLS
+            else name
+        )
+        run([command, "-version"])
     except (FileNotFoundError, RuntimeError) as exc:
-        raise RuntimeError(f"Required tool not found or not working: {name}") from exc
+        raise RuntimeError(f"必需工具不存在或无法运行：{name}") from exc
 
 
 def probe_media(path: Path) -> dict:
@@ -40,8 +219,6 @@ def probe_media(path: Path) -> dict:
             "error",
             "-print_format",
             "json",
-            # This form works with both current FFprobe releases and older
-            # Windows bundles that reject `stream_side_data=rotation`.
             "-show_streams",
             "-show_format",
             str(path),
@@ -68,7 +245,6 @@ def video_size(path: Path) -> tuple[int, int]:
 
 def video_rotation(stream: dict) -> int:
     """Return display rotation from ffprobe side data, normalized to degrees."""
-
     candidates = [
         stream.get("rotation"),
         *[

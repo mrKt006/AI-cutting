@@ -27,7 +27,7 @@ ASR 不可变 token / 时间戳
 - 单视频和最多 20 条视频批量处理。
 - 豆包录音文件识别 2.0，保留逐词时间戳；旧接口只作兼容回退。
 - DeepSeek Pro 全文纠错、口吃/改口/重复删除。
-- DeepSeek Flash 结合完整文稿、停顿、韵律和字幕容量规划断句。
+- DeepSeek Flash 使用 `caption-boundaries-v1`，结合完整文稿、停顿、韵律和字幕容量直接选择最终边界。
 - 字幕、内容标题、封面标题独立样式预设。
 - 平台档与母版档导出，支持字幕、ASR JSON、诊断报告和批量 ZIP。
 - 任务暂停、恢复、取消、归档及服务重启恢复。
@@ -47,11 +47,21 @@ ASR 不可变 token / 时间戳
 pip install -r requirements.txt
 ```
 
-Windows 必须确保 `ffmpeg` 和 `ffprobe` 可从命令行执行。macOS 可使用：
+推荐安装当前版 FFmpeg 后登记到项目。Windows：
+
+```bash
+winget install Gyan.FFmpeg
+python scripts/setup_ffmpeg.py --source-dir "<FFmpeg 的 bin 目录>"
+```
+
+macOS：
 
 ```bash
 brew install ffmpeg
+python scripts/setup_ffmpeg.py --source-dir "$(brew --prefix ffmpeg)/bin"
 ```
+
+程序按“显式环境变量 → 项目工具目录 → WinGet/Homebrew → 系统 PATH”选择同一目录中的 FFmpeg/FFprobe，不再自动使用旧 Spleeter 工具。运行 `python scripts/diagnose_video_runtime.py` 可查看实际路径、版本、硬件编码自检和 CPU 回退原因。
 
 ## 启动
 
@@ -79,7 +89,7 @@ python -m uvicorn web.app:app --host 127.0.0.1 --port 8000
 2. 选择剪辑强度、字幕预设和导出档位。
 3. 创建任务并等待质量门完成。
 4. 下载成片、封面或批量 ZIP。
-5. 仅在研发验收或特殊情况需要时进入精修台。
+5. 仅在研发验收或特殊情况需要时进入精修台。无字幕精修源会在首次进入时按需生成，不再拖慢普通出片。
 
 逐字稿格式见 [docs/TRANSCRIPT_FORMAT.md](docs/TRANSCRIPT_FORMAT.md)，故障处理见 [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md)，质量评测见 [docs/QUALITY_EVALUATION.md](docs/QUALITY_EVALUATION.md)。
 
@@ -110,7 +120,7 @@ edit_report.json
 python scripts/check_all.py
 ```
 
-检查范围包括 Python 编译、编码和密钥扫描、FFmpeg 时间线、暂停恢复、渲染档位、字幕时间、韵律、当前 Markdown 编辑协议、Web 错误边界、精修台与 AI Lab JavaScript、界面规则和 Git 空白字符。
+检查范围包括 Python 编译、编码和密钥扫描、FFmpeg 时间线、硬件编码回退、按需精修源、暂停恢复、渲染档位、字幕时间、韵律、`caption-boundaries-v1`、Web 错误边界、精修台与 AI Lab JavaScript、界面规则和 Git 空白字符。
 
 当前核心单项检查：
 

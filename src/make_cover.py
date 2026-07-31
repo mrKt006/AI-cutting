@@ -6,13 +6,21 @@ import tempfile
 import math
 from copy import deepcopy
 from pathlib import Path
+from typing import Iterable
 
 from ffmpeg_utils import media_duration, run
 from font_assets import load_pillow_font, resolved_font_path
 from style_presets import DEFAULT_STYLE_PRESETS, hex_to_rgba
 
 
-def make_cover(video: Path, title: str, output: Path, style: dict | None = None, frame_time: float = 0.0) -> None:
+def make_cover(
+    video: Path,
+    title: str,
+    output: Path,
+    style: dict | None = None,
+    frame_time: float = 0.0,
+    keep_segments: Iterable[object] | None = None,
+) -> None:
     output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory() as tmp:
         frame = Path(tmp) / "frame.jpg"
@@ -20,7 +28,11 @@ def make_cover(video: Path, title: str, output: Path, style: dict | None = None,
         if frame_time > 0:
             _extract_frame(video, frame, frame_time)
         else:
-            selected, placement = _select_cover_frame(video, Path(tmp))
+            selected, placement = _select_cover_frame(
+                video,
+                Path(tmp),
+                keep_segments=list(keep_segments or []),
+            )
             shutil.copyfile(selected, frame)
             if render_style.get("auto_position", True):
                 render_style["position_y"] = -520 if placement == "top" else 520
@@ -39,17 +51,54 @@ def _extract_frame(video: Path, output: Path, frame_time: float) -> None:
     )
 
 
-def _select_cover_frame(video: Path, directory: Path, count: int = 12) -> tuple[Path, str]:
-    duration = max(0.1, media_duration(video))
+def _select_cover_frame(
+    video: Path,
+    directory: Path,
+    count: int = 12,
+    *,
+    keep_segments: list[object] | None = None,
+) -> tuple[Path, str]:
+    source_duration = max(0.1, media_duration(video))
+    segments = [
+        (
+            max(0.0, float(getattr(item, "start", 0.0))),
+            min(source_duration, float(getattr(item, "end", 0.0))),
+        )
+        for item in (keep_segments or [])
+        if float(getattr(item, "end", 0.0))
+        > float(getattr(item, "start", 0.0))
+    ]
+    edited_duration = (
+        sum(end - start for start, end in segments)
+        if segments
+        else source_duration
+    )
     candidates: list[tuple[float, Path, str]] = []
     for index in range(count):
         ratio = 0.10 + (0.60 * index / max(1, count - 1))
         path = directory / f"candidate-{index:02d}.jpg"
-        _extract_frame(video, path, duration * ratio)
+        edited_time = edited_duration * ratio
+        source_time = _source_time_for_edited_time(segments, edited_time)
+        _extract_frame(video, path, source_time)
         score, placement = _frame_score(path)
         candidates.append((score, path, placement))
     _, path, placement = max(candidates, key=lambda item: item[0])
     return path, placement
+
+
+def _source_time_for_edited_time(
+    segments: list[tuple[float, float]],
+    edited_time: float,
+) -> float:
+    if not segments:
+        return max(0.0, edited_time)
+    remaining = max(0.0, edited_time)
+    for start, end in segments:
+        duration = max(0.0, end - start)
+        if remaining <= duration:
+            return start + remaining
+        remaining -= duration
+    return segments[-1][1]
 
 
 def _frame_score(path: Path) -> tuple[float, str]:

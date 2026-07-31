@@ -30,6 +30,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 from cut_silence import Segment, cut_video  # noqa: E402
 from ffmpeg_utils import (  # noqa: E402
+    media_toolchain,
     media_duration,
     probe_media,
     run as ffmpeg_run,
@@ -39,7 +40,13 @@ from ffmpeg_utils import (  # noqa: E402
 from make_cover import make_cover  # noqa: E402
 from make_subtitle import SubtitleCue, TimingSegment  # noqa: E402
 from prosody import extract_prosody_boundaries  # noqa: E402
-from render_video import burn_subtitles, select_h264_encoder, subtitle_filter  # noqa: E402
+from render_video import (  # noqa: E402
+    burn_subtitles,
+    encoder_self_test_results,
+    render_clean_editor_source,
+    select_h264_encoder,
+    subtitle_filter,
+)
 from safe_json import read_json_file, write_json_file  # noqa: E402
 from style_presets import (  # noqa: E402
     DEFAULT_STYLE_PRESETS,
@@ -51,9 +58,6 @@ from style_presets import (  # noqa: E402
 )
 from subtitle_layout import build_layout_capacity, analysis_break_sets, segment_tokens, text_overflows, tokens_from_text, wrap_title_text  # noqa: E402
 from anchored_edit_plan import build_anchored_request  # noqa: E402
-from caption_planner import (  # noqa: E402
-    CAPTION_SEQUENCE_REPAIR_VERSION,
-)
 from llm_analysis import (  # noqa: E402
     PROMPT_VERSION,
     analyze_transcript,
@@ -87,7 +91,7 @@ from transcript_document import (  # noqa: E402
 
 AI_LAB_PROMPT_VERSION = (
     f"{MARKDOWN_SEMANTIC_PROMPT_VERSION}+{MARKDOWN_CAPTION_PROMPT_VERSION}"
-    f"+{CAPTION_SEQUENCE_REPAIR_VERSION}+{MARKDOWN_TOKEN_BINDING_VERSION}"
+    f"+{MARKDOWN_TOKEN_BINDING_VERSION}"
 )
 from semantic_compiler import compile_semantic_edits  # noqa: E402
 from volc_asr import extract_wav  # noqa: E402
@@ -106,6 +110,7 @@ PYTHON = sys.executable
 JOB_SECRETS: dict[str, dict[str, str]] = {}
 ACTIVE_JOB_IDS: set[str] = set()
 EDITOR_ASSET_LOCKS: dict[str, threading.Lock] = {}
+EDITOR_SOURCE_LOCKS: dict[str, threading.Lock] = {}
 JOB_STATE_LOCKS: dict[str, threading.RLock] = {}
 JOB_STATE_LOCKS_GUARD = threading.Lock()
 SETTINGS_PATH = ROOT / "web" / "settings.local.json"
@@ -119,9 +124,12 @@ RUNTIME_TOOL_DIRS = [
         if os.environ.get("AI_CUTTING_FFMPEG_DIR")
         else []
     ),
-    Path(os.environ.get("APPDATA", "")) / "SpleeterGUI",
-    Path(os.environ.get("LOCALAPPDATA", "")) / "SpleeterGUI",
-    *(Path(f"{drive}:/AppData/Roaming/SpleeterGUI") for drive in "CDEFG"),
+    ROOT / "tools" / "ffmpeg" / (
+        "windows" if sys.platform.startswith("win")
+        else "macos" if sys.platform == "darwin"
+        else "linux"
+    ),
+    ROOT / "tools" / "ffmpeg",
     Path.home() / "AppData" / "Local" / "Microsoft" / "WinGet" / "Links",
     Path(os.environ.get("LOCALAPPDATA", "")) / "Microsoft" / "WinGet" / "Links",
     Path("/opt/homebrew/bin"),
@@ -676,8 +684,18 @@ async def api_ai_lab_run(request: Request) -> dict[str, Any]:
         "reviews": semantic_decisions.get("reviews", []),
         "models": analysis.get("models", {}),
         "validation": validation,
-        "caption_repair_diagnostics": validation.get(
-            "caption_repair_diagnostics", {}
+        "caption_protocol": analysis.get("caption_protocol", ""),
+        "caption_request_count": int(
+            validation.get("caption_request_count") or 0
+        ),
+        "caption_full_retry_count": int(
+            validation.get("full_retry_count") or 0
+        ),
+        "caption_plan_cache_hit": bool(
+            validation.get("final_plan_cache_hit")
+        ),
+        "caption_first_validation_error": str(
+            validation.get("first_validation_error") or ""
         ),
         "layout_decision": analysis.get("layout_decision") or {},
         "production_gate": production_gate,
@@ -1490,7 +1508,12 @@ def edit_page(request: Request, job_id: str, item: str = "001") -> HTMLResponse:
     project = _load_or_create_edit_project(job_dir, job, item)
     video_path = Path(project["current_video"])
     style_preset = get_style_preset(project.get("style_preset_id") or "default-white", STYLE_PRESETS_PATH)
-    editor_assets = _safe_editor_assets(job_dir, project)
+    clean_source_ready = project.get("preview_source") == "clean-no-subtitles"
+    editor_assets = (
+        _safe_editor_assets(job_dir, project)
+        if clean_source_ready
+        else {"thumbs": [], "waveform": [], "proxy_url": ""}
+    )
     project = dict(project)
     video_info = _editor_video_info(video_path)
     for sentence in project.get("sentences", []):
@@ -1521,6 +1544,7 @@ def edit_page(request: Request, job_id: str, item: str = "001") -> HTMLResponse:
             "video_url": editor_assets.get("proxy_url") or _media_url_for_path(job_dir, video_path),
             "video_info": video_info,
             "editor_assets": editor_assets,
+            "editor_source_ready": clean_source_ready,
             "style_presets": load_style_presets(STYLE_PRESETS_PATH),
             "subtitle_style": style_preset.get("subtitle") or {},
             "title_style": style_preset.get("video_title") or style_preset.get("cover_title") or {},
@@ -1535,6 +1559,244 @@ def api_edit_project(job_id: str, item: str = "001") -> dict[str, Any]:
     job_dir = _job_path(job_id)
     job = _read_job(job_id)
     return _load_or_create_edit_project(job_dir, job, item)
+
+
+def _editor_source_state_path(job_dir: Path, item_id: str) -> Path:
+    return job_dir / "work" / item_id / "editor_source_state.json"
+
+
+def _editor_source_fingerprint(
+    source: Path,
+    edit_plan: dict[str, Any],
+) -> str:
+    stat = source.stat()
+    payload = {
+        "source": str(source.resolve()),
+        "size": stat.st_size,
+        "mtime_ns": stat.st_mtime_ns,
+        "edit_plan_signature": edit_plan.get("signature"),
+        "keep_segments": edit_plan.get("keep_segments") or [],
+        "version": 1,
+    }
+    return hashlib.sha256(
+        json.dumps(
+            payload,
+            ensure_ascii=True,
+            sort_keys=True,
+            separators=(",", ":"),
+        ).encode("utf-8")
+    ).hexdigest()
+
+
+def _editor_source_context(
+    job_dir: Path,
+    job: dict[str, Any],
+    item_id: str,
+) -> tuple[dict[str, Any], Path, dict[str, Any], Path, str]:
+    item = _find_job_item(job, item_id)
+    source = Path(str(item.get("video") or ""))
+    if not source.is_file():
+        raise RuntimeError("找不到原始视频，无法准备精修源")
+    plan_path = job_dir / "work" / item_id / "auto_edit_plan.json"
+    if not plan_path.is_file():
+        raise RuntimeError("任务缺少自动剪辑计划，无法准备精修源")
+    edit_plan = read_json_file(plan_path)
+    if not isinstance(edit_plan, dict):
+        raise RuntimeError("自动剪辑计划格式无效")
+    output = job_dir / "work" / item_id / "cut_no_subtitles.mp4"
+    fingerprint = _editor_source_fingerprint(source, edit_plan)
+    return item, source, edit_plan, output, fingerprint
+
+
+def _public_editor_source_state(
+    job_dir: Path,
+    item_id: str,
+    *,
+    expected_fingerprint: str = "",
+) -> dict[str, Any]:
+    state_path = _editor_source_state_path(job_dir, item_id)
+    state: dict[str, Any] = {}
+    if state_path.is_file():
+        try:
+            loaded = read_json_file(state_path)
+            state = loaded if isinstance(loaded, dict) else {}
+        except RuntimeError:
+            state = {}
+    output = job_dir / "work" / item_id / "cut_no_subtitles.mp4"
+    ready = bool(
+        output.is_file()
+        and output.stat().st_size > 1024
+        and (
+            not expected_fingerprint
+            or state.get("fingerprint") == expected_fingerprint
+        )
+    )
+    status = "ready" if ready else str(state.get("status") or "absent")
+    if status == "ready" and not ready:
+        status = "absent"
+    return {
+        "status": status,
+        "item_id": item_id,
+        "fingerprint": str(state.get("fingerprint") or ""),
+        "elapsed_seconds": float(state.get("elapsed_seconds") or 0.0),
+        "error": str(state.get("error") or ""),
+        "url": _media_url_for_path(job_dir, output) if ready else "",
+        "encoder": state.get("encoder") or {},
+    }
+
+
+def _prepare_editor_source_worker(job_id: str, item_id: str) -> None:
+    job_dir = JOBS_DIR / job_id
+    state_path = _editor_source_state_path(job_dir, item_id)
+    lock_key = f"{job_id}:{item_id}"
+    lock = EDITOR_SOURCE_LOCKS.setdefault(lock_key, threading.Lock())
+    with lock:
+        started = time.perf_counter()
+        try:
+            job = _load_job(job_dir)
+            _, source, edit_plan, output, fingerprint = _editor_source_context(
+                job_dir,
+                job,
+                item_id,
+            )
+            current = _public_editor_source_state(
+                job_dir,
+                item_id,
+                expected_fingerprint=fingerprint,
+            )
+            if current["status"] == "ready":
+                return
+            state_path.parent.mkdir(parents=True, exist_ok=True)
+            write_json_file(
+                state_path,
+                {
+                    "status": "preparing",
+                    "fingerprint": fingerprint,
+                    "started_at": _now(),
+                    "error": "",
+                },
+            )
+            keep_segments = [
+                Segment(
+                    float(row.get("start") or 0.0),
+                    float(row.get("end") or 0.0),
+                )
+                for row in edit_plan.get("keep_segments") or []
+                if isinstance(row, dict)
+                and float(row.get("end") or 0.0)
+                > float(row.get("start") or 0.0)
+            ]
+            temporary = output.with_suffix(".preparing.mp4")
+            diagnostics = render_clean_editor_source(
+                source,
+                temporary,
+                keep_segments,
+            )
+            os.replace(temporary, output)
+            elapsed = time.perf_counter() - started
+            write_json_file(
+                state_path,
+                {
+                    "status": "ready",
+                    "fingerprint": fingerprint,
+                    "started_at": _now(),
+                    "elapsed_seconds": round(elapsed, 3),
+                    "error": "",
+                    "encoder": diagnostics.get("encoder") or {},
+                    "diagnostics": diagnostics,
+                },
+            )
+            project = _load_or_create_edit_project(job_dir, job, item_id)
+            project["current_video"] = str(output)
+            project["render_source_video"] = str(output)
+            project["preview_source"] = "clean-no-subtitles"
+            project["duration"] = media_duration(output)
+            _write_edit_project(job_dir, project)
+        except Exception as exc:
+            write_json_file(
+                state_path,
+                {
+                    "status": "failed",
+                    "fingerprint": (
+                        fingerprint if "fingerprint" in locals() else ""
+                    ),
+                    "elapsed_seconds": round(
+                        time.perf_counter() - started,
+                        3,
+                    ),
+                    "error": str(exc)[:500],
+                },
+            )
+            _write_web_traceback(job_dir, "editor-source", exc)
+
+
+@app.get("/api/jobs/{job_id}/editor-source")
+def api_editor_source_status(
+    job_id: str,
+    item: str = "001",
+) -> dict[str, Any]:
+    job_dir = _job_path(job_id)
+    job = _read_job(job_id)
+    safe_item = _safe_path_segment(item) or "001"
+    try:
+        _, _, _, _, fingerprint = _editor_source_context(
+            job_dir,
+            job,
+            safe_item,
+        )
+    except RuntimeError as exc:
+        return {
+            "status": "failed",
+            "item_id": safe_item,
+            "error": str(exc),
+            "url": "",
+        }
+    return _public_editor_source_state(
+        job_dir,
+        safe_item,
+        expected_fingerprint=fingerprint,
+    )
+
+
+@app.post("/api/jobs/{job_id}/editor-source")
+def api_prepare_editor_source(
+    job_id: str,
+    item: str = "001",
+) -> dict[str, Any]:
+    job_dir = _job_path(job_id)
+    job = _read_job(job_id)
+    safe_item = _safe_path_segment(item) or "001"
+    _, _, _, _, fingerprint = _editor_source_context(
+        job_dir,
+        job,
+        safe_item,
+    )
+    state = _public_editor_source_state(
+        job_dir,
+        safe_item,
+        expected_fingerprint=fingerprint,
+    )
+    lock = EDITOR_SOURCE_LOCKS.setdefault(
+        f"{job_id}:{safe_item}",
+        threading.Lock(),
+    )
+    if state["status"] not in {"ready", "preparing"} and not lock.locked():
+        write_json_file(
+            _editor_source_state_path(job_dir, safe_item),
+            {
+                "status": "preparing",
+                "fingerprint": fingerprint,
+                "started_at": _now(),
+                "error": "",
+            },
+        )
+        threading.Thread(
+            target=_prepare_editor_source_worker,
+            args=(job_id, safe_item),
+            daemon=True,
+        ).start()
+        state["status"] = "preparing"
+    return state
 
 
 @app.post("/api/jobs/{job_id}/edit-project")
@@ -2158,7 +2420,7 @@ def editor_assets(job_id: str, item_id: str, name: str) -> FileResponse:
     path = (asset_dir / name).resolve()
     if not str(path).startswith(str(asset_dir)) or not path.is_file():
         raise HTTPException(status_code=404, detail="Editor asset not found")
-    if path.suffix.lower() not in {".jpg", ".jpeg", ".png", ".json"}:
+    if path.suffix.lower() not in {".jpg", ".jpeg", ".png", ".json", ".mp4"}:
         raise HTTPException(status_code=404, detail="Editor asset not found")
     return FileResponse(path)
 
@@ -2388,7 +2650,6 @@ def _run_job(job_id: str) -> None:
             outputs=outputs,
             usage=usage,
         )
-        threading.Thread(target=_prewarm_job_editor_assets, args=(job_id,), daemon=True).start()
     except Exception as exc:
         _update_job(job_dir, status="failed", stage="failed", error=str(exc), message=f"失败: {exc}")
     finally:
@@ -2970,7 +3231,7 @@ def _blank_edit_project(job_dir: Path, job: dict[str, Any], item: dict[str, Any]
             if clean_source
             else "原始精修素材已经缺失，当前使用缓存代理视频恢复预览；重新导出前需要重新处理一次视频。"
             if recovered_proxy and render_source == recovered_proxy
-            else "这个任务没有无字幕精修源，预览可能出现双字幕。请重新处理一次视频后再精修。"
+            else "正在按需准备无字幕精修源；当前成片预览可能带有烧录字幕，准备完成后页面会自动切换。"
         ),
         "sentences": [],
         "analysis": _load_transcript_analysis(job_dir, item["id"]),
@@ -5017,7 +5278,12 @@ def _known_tool_dirs() -> list[Path]:
 def _ensure_runtime_tool_path() -> None:
     current = os.environ.get("PATH", "")
     current_parts = {part.lower() for part in current.split(os.pathsep) if part}
-    extras = [str(directory) for directory in _known_tool_dirs() if str(directory).lower() not in current_parts]
+    selected = str(media_toolchain().get("directory") or "")
+    extras = (
+        [selected]
+        if selected and selected.lower() not in current_parts
+        else []
+    )
     if extras:
         os.environ["PATH"] = os.pathsep.join(extras + [current])
 
@@ -5031,7 +5297,12 @@ _ensure_runtime_tool_path()
 def _augment_tool_path(env: dict[str, str]) -> dict[str, str]:
     current = env.get("PATH", "")
     current_parts = {part.lower() for part in current.split(os.pathsep) if part}
-    extras = [str(directory) for directory in _known_tool_dirs() if str(directory).lower() not in current_parts]
+    selected = str(media_toolchain().get("directory") or "")
+    extras = (
+        [selected]
+        if selected and selected.lower() not in current_parts
+        else []
+    )
     if extras:
         env["PATH"] = os.pathsep.join(extras + [current])
     return env
@@ -5062,11 +5333,13 @@ def _probe_runtime_tool(name: str) -> tuple[str, str]:
 def _runtime_status(settings: dict[str, Any] | None = None) -> dict[str, Any]:
     settings = settings or {}
     _ensure_runtime_tool_path()
-    ffmpeg_path, ffmpeg_error = _probe_runtime_tool("ffmpeg")
-    ffprobe_path, ffprobe_error = _probe_runtime_tool("ffprobe")
+    toolchain = media_toolchain()
+    ffmpeg_path = str(toolchain.get("ffmpeg") or "")
+    ffprobe_path = str(toolchain.get("ffprobe") or "")
+    ffmpeg_error = str(toolchain.get("error") or "")
     encoder = (
         select_h264_encoder()
-        if ffmpeg_path and ffprobe_path and not ffmpeg_error and not ffprobe_error
+        if toolchain.get("ready")
         else None
     )
     volc_ready = bool(
@@ -5082,13 +5355,16 @@ def _runtime_status(settings: dict[str, Any] | None = None) -> dict[str, Any]:
         and settings.get("llm_api_key")
     )
     return {
-        "ffmpeg_ready": bool(ffmpeg_path and ffprobe_path and not ffmpeg_error and not ffprobe_error),
+        "ffmpeg_ready": bool(toolchain.get("ready")),
         "ffmpeg_path": ffmpeg_path or "",
         "ffprobe_path": ffprobe_path or "",
-        "ffmpeg_error": ffmpeg_error or ffprobe_error,
+        "ffmpeg_version": str(toolchain.get("version") or ""),
+        "ffmpeg_error": ffmpeg_error,
+        "ffmpeg_failures": toolchain.get("failures", []),
         "video_encoder": encoder.name if encoder else "",
         "video_encoder_hardware": bool(encoder and encoder.hardware),
         "video_encoder_reason": encoder.reason if encoder else "",
+        "video_encoder_tests": encoder_self_test_results() if encoder else [],
         "volc_ready": volc_ready,
         "llm_ready": llm_ready,
     }

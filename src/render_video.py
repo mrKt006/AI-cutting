@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 import platform
+import tempfile
 import time
 from dataclasses import asdict, dataclass
 from functools import lru_cache
@@ -65,46 +66,111 @@ def available_filters() -> frozenset[str]:
 
 
 @lru_cache(maxsize=16)
-def _encoder_works(name: str) -> bool:
-    if name == "libx264":
-        return True
+def _encoder_probe(name: str) -> tuple[bool, str]:
     if name not in available_video_encoders():
-        return False
+        return False, "当前 FFmpeg 未提供该编码器"
     try:
-        run(
-            [
+        with tempfile.TemporaryDirectory(prefix="ai-cutting-encoder-") as tmp:
+            root = Path(tmp)
+            subtitle = root / "probe.ass"
+            subtitle.write_text(
+                "[Script Info]\nScriptType: v4.00+\nPlayResX: 128\nPlayResY: 72\n"
+                "[V4+ Styles]\n"
+                "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, "
+                "OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, "
+                "ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, "
+                "Alignment, MarginL, MarginR, MarginV, Encoding\n"
+                "Style: Default,Noto Sans SC,18,&H00FFFFFF,&H00FFFFFF,&H00000000,"
+                "&H00000000,0,0,0,0,100,100,0,0,1,1,0,2,4,4,4,1\n"
+                "[Events]\n"
+                "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, "
+                "Effect, Text\n"
+                "Dialogue: 0,0:00:00.00,0:00:00.20,Default,,0,0,0,,自检\n",
+                encoding="utf-8",
+            )
+            output = root / "probe.mp4"
+            choice = EncoderChoice(name, name != "libx264", "自检")
+            command = [
                 "ffmpeg",
                 "-hide_banner",
                 "-loglevel",
                 "error",
+                "-y",
                 "-f",
                 "lavfi",
                 "-i",
-                "color=c=black:s=64x64:d=0.08",
-                "-frames:v",
-                "1",
-                "-an",
-                "-pix_fmt",
-                "yuv420p",
+                "color=c=black:s=128x72:r=60:d=0.25",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=frequency=440:sample_rate=44100:duration=0.25",
+                "-vf",
+                f"fps=30,scale=128:72:flags=lanczos,format=yuv420p,{subtitle_filter(subtitle)}",
                 "-c:v",
                 name,
-                "-f",
-                "null",
-                "-",
+                *_encoder_args(choice, "platform", 128, 72),
+                "-c:a",
+                "aac",
+                "-b:a",
+                "64k",
+                "-shortest",
+                "-movflags",
+                "+faststart",
+                str(output),
             ]
+            run(command)
+            if not output.is_file() or output.stat().st_size < 512:
+                return False, "编码器自检没有生成有效 MP4"
+        return True, "缩放、30fps、音频、ASS 字幕与 MP4 自检通过"
+    except (OSError, RuntimeError) as exc:
+        lines = [
+            line.strip()
+            for line in str(exc).splitlines()
+            if line.strip()
+        ]
+        if not lines:
+            return False, exc.__class__.__name__
+        # FFmpeg often puts the actionable driver or device error near the end.
+        # Preserve both ends instead of showing only the generic command header.
+        selected = lines[:2]
+        if len(lines) > 2:
+            selected.extend(lines[-2:])
+        return False, " | ".join(dict.fromkeys(selected))[:700]
+
+
+def encoder_self_test_results() -> list[dict[str, Any]]:
+    system = platform.system().casefold()
+    if system == "darwin":
+        candidates = ("h264_videotoolbox", "libx264")
+    elif system == "windows":
+        candidates = ("h264_nvenc", "h264_qsv", "h264_amf", "libx264")
+    else:
+        candidates = ("h264_nvenc", "h264_qsv", "h264_vaapi", "libx264")
+    results: list[dict[str, Any]] = []
+    for name in candidates:
+        passed, reason = _encoder_probe(name)
+        results.append(
+            {
+                "encoder": name,
+                "hardware": name != "libx264",
+                "passed": passed,
+                "reason": reason,
+            }
         )
-        return True
-    except (OSError, RuntimeError):
-        return False
+    return results
 
 
 @lru_cache(maxsize=8)
 def select_h264_encoder(preferred: str | None = None) -> EncoderChoice:
     override = str(preferred or os.environ.get("AI_CUTTING_VIDEO_ENCODER") or "").strip()
     if override and override.casefold() != "auto":
-        if _encoder_works(override):
+        if _encoder_probe(override)[0]:
             return EncoderChoice(override, override != "libx264", "由运行环境明确指定并通过编码自检")
-        return EncoderChoice("libx264", False, f"指定编码器 {override} 自检失败，已回退 CPU")
+        return EncoderChoice(
+            "libx264",
+            False,
+            f"指定编码器 {override} 自检失败：{_encoder_probe(override)[1]}，已回退 CPU",
+        )
 
     system = platform.system().casefold()
     if system == "darwin":
@@ -114,9 +180,19 @@ def select_h264_encoder(preferred: str | None = None) -> EncoderChoice:
     else:
         candidates = ("h264_nvenc", "h264_qsv", "h264_vaapi")
     for candidate in candidates:
-        if _encoder_works(candidate):
+        if _encoder_probe(candidate)[0]:
             return EncoderChoice(candidate, True, f"{platform.system()} 平台硬件编码自检通过")
-    return EncoderChoice("libx264", False, f"{platform.system()} 未发现通过自检的 H.264 硬件编码器")
+    cpu_ready, cpu_reason = _encoder_probe("libx264")
+    if not cpu_ready:
+        raise RuntimeError(f"没有可用的 H.264 编码器：{cpu_reason}")
+    failures = "；".join(
+        f"{name}: {_encoder_probe(name)[1]}" for name in candidates
+    )
+    return EncoderChoice(
+        "libx264",
+        False,
+        f"{platform.system()} 硬件编码不可用，已回退 CPU。{failures}",
+    )
 
 
 def render_edited_video(
@@ -164,6 +240,88 @@ def render_edited_video(
             "clean_editor_source": bool(clean_output),
             "single_pass": True,
         },
+    }
+
+
+def render_clean_editor_source(
+    video: Path,
+    output: Path,
+    keep_segments: Iterable[Segment],
+    *,
+    preferred_encoder: str | None = None,
+) -> dict[str, Any]:
+    """Create the subtitle-free editor source only when the editor asks for it."""
+    output.parent.mkdir(parents=True, exist_ok=True)
+    encoder = select_h264_encoder(preferred_encoder)
+    media = probe_media(video)
+    streams = [
+        item for item in media.get("streams", []) if isinstance(item, dict)
+    ]
+    has_audio = any(item.get("codec_type") == "audio" for item in streams)
+    segments = [item for item in keep_segments if item.duration > 0.03]
+    if not segments:
+        raise ValueError("精修源没有可保留的视频片段")
+    width, height = output_video_size(video, "platform")
+    parts: list[str] = []
+    labels: list[str] = []
+    for index, segment in enumerate(segments):
+        parts.append(
+            f"[0:v:0]trim=start={segment.start:.3f}:end={segment.end:.3f},"
+            f"setpts=PTS-STARTPTS[v{index}]"
+        )
+        labels.append(f"[v{index}]")
+        if has_audio:
+            parts.append(
+                f"[0:a:0]atrim=start={segment.start:.3f}:end={segment.end:.3f},"
+                f"asetpts=PTS-STARTPTS[a{index}]"
+            )
+            labels.append(f"[a{index}]")
+    concat_outputs = "[vcat][acat]" if has_audio else "[vcat]"
+    parts.append(
+        "".join(labels)
+        + f"concat=n={len(segments)}:v=1:a={1 if has_audio else 0}"
+        + concat_outputs
+    )
+    filters = _video_filters(
+        width,
+        height,
+        "platform",
+        video_frame_rate(video),
+        hdr_tonemap=(
+            _is_hdr(media)
+            and {"zscale", "tonemap"}.issubset(available_filters())
+        ),
+    )
+    parts.append(f"[vcat]{filters}[vout]")
+    if has_audio:
+        parts.append("[acat]anull[aout]")
+    command = [
+        "ffmpeg",
+        "-y",
+        "-i",
+        str(video),
+        "-filter_complex",
+        ";".join(parts),
+        *_output_args(
+            "[vout]",
+            "[aout]" if has_audio else None,
+            output,
+            encoder,
+            "platform",
+            width,
+            height,
+            editor_source=True,
+        ),
+    ]
+    started = time.perf_counter()
+    run(command)
+    return {
+        "version": 1,
+        "kind": "lazy_editor_source",
+        "encoder": asdict(encoder),
+        "elapsed_seconds": round(time.perf_counter() - started, 3),
+        "segment_count": len(segments),
+        "output": str(output),
     }
 
 
@@ -347,11 +505,12 @@ def _video_filters(
     *,
     hdr_tonemap: bool = False,
 ) -> str:
-    filters = [f"scale={width}:{height}:flags=lanczos"]
+    filters: list[str] = []
     if profile == "platform":
         filters.append("fps=30")
     elif profile == "master" and source_fps > 60.01:
         filters.append("fps=60")
+    filters.append(f"scale={width}:{height}:flags=lanczos")
     if hdr_tonemap:
         filters.extend(
             [

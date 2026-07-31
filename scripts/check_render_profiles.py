@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import subprocess
 import sys
+from types import SimpleNamespace
 from pathlib import Path
 from unittest.mock import patch
 
@@ -11,7 +12,8 @@ sys.path.insert(0, str(ROOT / "src"))
 
 import ffmpeg_utils  # noqa: E402
 import render_video  # noqa: E402
-from cut_silence import Segment  # noqa: E402
+from make_cover import _source_time_for_edited_time  # noqa: E402
+from cut_silence import Segment, detect_silences  # noqa: E402
 
 
 def _command_for(profile: str, fps: float) -> list[str]:
@@ -49,8 +51,10 @@ def main() -> int:
     assert "fps=60" in master_high[master_high.index("-vf") + 1]
 
     platform = _command_for("platform", 60.0)
-    assert "scale=1080:1920" in platform[platform.index("-vf") + 1]
-    assert "fps=30" in platform[platform.index("-vf") + 1]
+    platform_filter = platform[platform.index("-vf") + 1]
+    assert "scale=1080:1920" in platform_filter
+    assert "fps=30" in platform_filter
+    assert platform_filter.index("fps=30") < platform_filter.index("scale=1080:1920")
     assert platform[platform.index("-maxrate") + 1] == "5M"
 
     media = {
@@ -79,7 +83,7 @@ def main() -> int:
             Path("final.mp4"),
             [Segment(0.0, 4.0), Segment(5.0, 12.0)],
             profile="platform",
-            clean_output=Path("clean.mp4"),
+            clean_output=None,
             encoder=render_video.EncoderChoice("libx264", False, "test"),
         )
     assert command.count("-i") == 1
@@ -87,11 +91,10 @@ def main() -> int:
     assert "concat=n=2:v=1:a=1" in filter_complex
     assert "scale=1080:1920" in filter_complex
     assert "fps=30" in filter_complex
-    assert "split=2[vclean][vsubtitlebase]" in filter_complex
+    assert "split=2[vclean][vsubtitlebase]" not in filter_complex
     assert "subtitles=" in filter_complex
-    assert command.count("libx264") == 2
-    assert command[-1] == "clean.mp4"
-    assert "final.mp4" in command
+    assert command.count("libx264") == 1
+    assert command[-1] == "final.mp4"
     assert summary["codec"] == "hevc"
     assert summary["color_transfer"] == "smpte2084"
 
@@ -115,7 +118,10 @@ def main() -> int:
         output="",
         stderr="ffmpeg banner\nUnrecognized option 'fpsmax'.\nError splitting the argument list: Option not found\n",
     )
-    with patch("ffmpeg_utils.subprocess.run", side_effect=error):
+    with (
+        patch("ffmpeg_utils.resolve_media_tool", return_value="ffmpeg"),
+        patch("ffmpeg_utils.subprocess.run", side_effect=error),
+    ):
         try:
             ffmpeg_utils.run(["ffmpeg", "-fpsmax", "60"])
         except RuntimeError as exc:
@@ -124,6 +130,30 @@ def main() -> int:
             assert "退出码 1" in message
         else:
             raise AssertionError("FFmpeg stderr was not surfaced")
+
+    with (
+        patch(
+            "cut_silence.probe_media",
+            return_value={"streams": [{"codec_type": "audio"}]},
+        ),
+        patch(
+            "cut_silence.run",
+            return_value=SimpleNamespace(
+                stderr=(
+                    "[silencedetect] silence_start: 1.0\n"
+                    "[silencedetect] silence_end: 2.0 | silence_duration: 1.0\n"
+                )
+            ),
+        ) as silence_run,
+    ):
+        detected = detect_silences(Path("input.mov"), "-28dB", 0.35)
+    silence_command = silence_run.call_args.args[0]
+    assert "-vn" in silence_command
+    assert silence_command[silence_command.index("-map") + 1] == "0:a:0"
+    assert detected == [Segment(1.0, 2.0)]
+    cover_segments = [(10.0, 12.0), (20.0, 24.0)]
+    assert _source_time_for_edited_time(cover_segments, 1.0) == 11.0
+    assert _source_time_for_edited_time(cover_segments, 3.0) == 21.0
 
     print("Render profile compatibility check passed.")
     return 0

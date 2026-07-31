@@ -113,6 +113,7 @@
       </aside>
 
       <section class="stage-panel">
+        <div id="editor-source-status" class="editor-warning" hidden></div>
         {% if project.preview_warning %}
         <div class="editor-warning">{{ project.preview_warning }} 当前页面仅供查看，不能导出精修版。</div>
         {% endif %}
@@ -362,6 +363,8 @@
     const coverPresetUrl = `/api/jobs/{{ job.id }}/cover-style-preset?item={{ item_id }}`;
     const completeReviewUrl = `/api/jobs/{{ job.id }}/complete-review?item={{ item_id }}`;
     const renderUrl = `/jobs/{{ job.id }}/render-edited?item={{ item_id }}`;
+    const editorSourceUrl = `/api/jobs/{{ job.id }}/editor-source?item={{ item_id }}`;
+    const editorSourceReady = {{ editor_source_ready|tojson }};
     const video = document.getElementById("edit-video");
     const timelinePreviewVideo = document.getElementById("timeline-preview-video");
     const videoFrame = document.getElementById("video-frame");
@@ -384,6 +387,7 @@
     const subtitlePreview = document.getElementById("subtitle-preview");
     const titlePreview = document.getElementById("title-preview");
     const saveState = document.getElementById("save-state");
+    const editorSourceStatus = document.getElementById("editor-source-status");
     const completeReviewBtn = document.getElementById("complete-review-btn");
     const coverTitle = document.getElementById("cover-text");
     const coverPreviewImage = document.getElementById("cover-preview-image");
@@ -533,6 +537,32 @@
     const manualSelectionLockMs = 1800;
     const timelineTrackOffset = 44;
     const defaultTimelineStatus = "拖动片段调整顺序，拖两端裁切；按 Alt 拖动可留空。";
+
+    async function prepareEditorSource() {
+      if (editorSourceReady) return;
+      editorSourceStatus.hidden = false;
+      editorSourceStatus.textContent = "正在后台准备无字幕精修源。完成后会自动刷新，当前可先查看字幕和 AI 修改。";
+      renderBtn.disabled = true;
+      try {
+        let response = await fetch(editorSourceUrl, {method: "POST"});
+        let state = await response.json();
+        if (!response.ok) throw new Error(state.detail || "无法启动精修源准备");
+        while (state.status === "preparing" || state.status === "absent") {
+          await new Promise((resolve) => setTimeout(resolve, 1500));
+          response = await fetch(editorSourceUrl);
+          state = await response.json();
+          if (!response.ok) throw new Error(state.detail || "无法读取精修源状态");
+        }
+        if (state.status === "ready") {
+          editorSourceStatus.textContent = "无字幕精修源已准备完成，正在切换……";
+          window.location.reload();
+          return;
+        }
+        throw new Error(state.error || "精修源准备失败");
+      } catch (error) {
+        editorSourceStatus.textContent = `无字幕精修源准备失败：${error.message || "未知错误"}`;
+      }
+    }
 
     function ensureProjectShape() {
       project.settings = project.settings || {subtitle_offset: 0};
@@ -4233,6 +4263,7 @@
     updateModeButtons();
     updatePlaybackButton();
     renderAll();
+    prepareEditorSource();
     scheduleTimelinePreview(0);
     startTranscriptFrameLoop();
   </script>

@@ -27,6 +27,8 @@ from web.app import (  # noqa: E402
     _item_usage,
     _prewarm_job_editor_assets,
     _project_has_user_sentence_edits,
+    _prepare_editor_source_worker,
+    _public_editor_source_state,
     _load_editor_segments,
     _write_training_feedback,
     app,
@@ -651,6 +653,88 @@ def main() -> int:
             or not _project_has_user_sentence_edits({"sentences": [{"edited": True, "enabled": True}]})
         ):
             print("Editor AI-result synchronization check failed.")
+            return 1
+
+        lazy_job_dir = temporary_jobs / "lazy-source-test"
+        lazy_input = lazy_job_dir / "input" / "source.mov"
+        lazy_work = lazy_job_dir / "work" / "001"
+        lazy_output = lazy_job_dir / "output" / "001"
+        lazy_input.parent.mkdir(parents=True)
+        lazy_work.mkdir(parents=True)
+        lazy_output.mkdir(parents=True)
+        lazy_input.write_bytes(b"source")
+        (lazy_work / "auto_edit_plan.json").write_text(
+            json.dumps(
+                {
+                    "version": 1,
+                    "signature": "lazy-test",
+                    "keep_segments": [
+                        {"start": 0.0, "end": 0.4},
+                        {"start": 0.6, "end": 1.0},
+                    ],
+                }
+            ),
+            encoding="utf-8",
+        )
+        (lazy_job_dir / "job.json").write_text(
+            json.dumps(
+                {
+                    "id": "lazy-source-test",
+                    "status": "done",
+                    "params": {
+                        "title": "测试",
+                        "items": [
+                            {
+                                "id": "001",
+                                "title": "测试",
+                                "video": str(lazy_input),
+                                "output_dir": str(lazy_output),
+                                "status": "done",
+                            }
+                        ],
+                    },
+                },
+                ensure_ascii=False,
+            ),
+            encoding="utf-8",
+        )
+
+        def fake_clean_render(_source, output, segments):
+            assert len(list(segments)) == 2
+            output.write_bytes(b"x" * 2048)
+            return {
+                "encoder": {"name": "test", "hardware": True},
+                "elapsed_seconds": 0.01,
+            }
+
+        with (
+            patch("web.app.JOBS_DIR", temporary_jobs),
+            patch(
+                "web.app.render_clean_editor_source",
+                side_effect=fake_clean_render,
+            ) as clean_render,
+            patch("web.app.media_duration", return_value=0.8),
+        ):
+            _prepare_editor_source_worker("lazy-source-test", "001")
+            lazy_state = _public_editor_source_state(
+                lazy_job_dir,
+                "001",
+            )
+            _prepare_editor_source_worker("lazy-source-test", "001")
+        lazy_project = json.loads(
+            (lazy_job_dir / "edit_project_001.json").read_text(
+                encoding="utf-8"
+            )
+        )
+        if (
+            lazy_state["status"] != "ready"
+            or clean_render.call_count != 1
+            or lazy_project.get("preview_source") != "clean-no-subtitles"
+            or not str(lazy_project.get("current_video") or "").endswith(
+                "cut_no_subtitles.mp4"
+            )
+        ):
+            print("Lazy editor source generation/cache check failed.")
             return 1
 
         recover_jobs = Path(tmp) / "recover-jobs"

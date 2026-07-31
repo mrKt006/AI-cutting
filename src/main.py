@@ -148,13 +148,6 @@ def main() -> int:
         _stage_checkpoint(args, "validated")
 
         with tempfile.TemporaryDirectory(prefix="ai-cutting-") as tmp:
-            persistent_cut = (
-                Path(args.editor_work_dir) / "cut_no_subtitles.mp4"
-                if args.editor_work_dir
-                else artifact_dir / "cut_no_subtitles.mp4"
-                if artifact_dir
-                else None
-            )
             original_duration = media_duration(video)
             width, height = output_video_size(video, args.output_profile)
             asr_checkpoint = _load_checkpoint(checkpoint_dir, "asr")
@@ -386,6 +379,41 @@ def main() -> int:
                     json.dumps(
                         {
                             "version": 3,
+                            "caption_protocol": analysis.get(
+                                "caption_protocol",
+                                "caption-boundaries-v1",
+                            ),
+                            "caption_prompt_version": analysis.get(
+                                "prompt_version",
+                                "",
+                            ),
+                            "caption_boundary_ids": [
+                                f"B{int(row.get('after_i')) + 1}"
+                                for row in analysis.get("semantic_breaks", [])
+                                if isinstance(row, dict)
+                                and row.get("after_i") is not None
+                            ],
+                            "caption_validation": analysis.get(
+                                "validation",
+                                {},
+                            ),
+                            "caption_cache_hit": bool(
+                                (analysis.get("validation") or {}).get(
+                                    "final_plan_cache_hit"
+                                )
+                            ),
+                            "caption_request_count": int(
+                                (analysis.get("validation") or {}).get(
+                                    "caption_request_count"
+                                )
+                                or 0
+                            ),
+                            "caption_full_retry_count": int(
+                                (analysis.get("validation") or {}).get(
+                                    "full_retry_count"
+                                )
+                                or 0
+                            ),
                             "semantic_edit": analysis.get("semantic_decisions", {}),
                             "correction": analysis.get("corrections", []),
                             "deletion_candidates": analysis.get("deletion_candidates", analysis.get("delete_ranges", [])),
@@ -493,21 +521,17 @@ def main() -> int:
             disfluency_findings = detect_repeated_utterances(external_segments) if args.detect_disfluency and args.export_report else []
 
             final_video = output_dir / f"{output_basename}.mp4"
-            needs_clean_source = bool(persistent_cut and not _valid_video_artifact(persistent_cut))
-            if force_output_refresh or not _valid_video_artifact(final_video) or needs_clean_source:
+            if force_output_refresh or not _valid_video_artifact(final_video):
                 temporary_final = Path(tmp) / "final.mp4"
-                temporary_clean = Path(tmp) / "cut_no_subtitles.mp4" if persistent_cut else None
                 render_diagnostics = render_edited_video(
                     video,
                     subtitle_ass,
                     temporary_final,
                     keep_segments,
                     profile=args.output_profile,
-                    clean_output=temporary_clean,
+                    clean_output=None,
                 )
                 _replace_artifact(temporary_final, final_video)
-                if temporary_clean is not None and persistent_cut is not None:
-                    _replace_artifact(temporary_clean, persistent_cut)
                 if args.editor_work_dir:
                     (Path(args.editor_work_dir) / "render_diagnostics.json").write_text(
                         json.dumps(render_diagnostics, ensure_ascii=False, indent=2),
@@ -518,8 +542,13 @@ def main() -> int:
             cover_path = output_dir / f"{output_basename}-\u5c01\u9762.jpg"
             if force_output_refresh or not _valid_image_artifact(cover_path):
                 temporary_cover = Path(tmp) / "cover.jpg"
-                cover_source = persistent_cut if _valid_video_artifact(persistent_cut) else video
-                make_cover(cover_source, cover_title_text, temporary_cover, style=cover_title_style)
+                make_cover(
+                    video,
+                    cover_title_text,
+                    temporary_cover,
+                    style=cover_title_style,
+                    keep_segments=keep_segments,
+                )
                 _replace_artifact(temporary_cover, cover_path)
             _stage_checkpoint(args, "cover_rendered")
 
