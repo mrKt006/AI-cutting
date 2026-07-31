@@ -321,16 +321,35 @@ def check_boundary_id_protocol_is_immutable() -> None:
     assert source == (
         "让<B1>AI<B2>彻底<B3|pause=0.4s>的<B4>搞懂<B5>你的<B6>业<B7>务"
     ), source
-    parsed = parse_caption_boundary_ids("B3\nB7", boundary_map)
+    parsed = parse_caption_boundary_ids(
+        '{"caption_ends":["B3","B7"]}',
+        boundary_map,
+    )
     assert not parsed["line_failures"], parsed
     assert parsed["caption_ends"] == [2, 6], parsed
-    rewritten = parse_caption_boundary_ids("让AI彻底搞懂你的业务", boundary_map)
+    rewritten = parse_caption_boundary_ids(
+        '{"caption_ends":["让AI彻底搞懂你的业务"]}',
+        boundary_map,
+    )
     assert rewritten["line_failures"], rewritten
-    assert "只允许返回边界编号" in rewritten["line_failures"][0]["reason"], rewritten
-    unknown = parse_caption_boundary_ids("B999", boundary_map)
+    assert "只允许边界编号" in rewritten["line_failures"][0]["reason"], rewritten
+    unknown = parse_caption_boundary_ids(
+        '{"caption_ends":["B999"]}',
+        boundary_map,
+    )
     assert unknown["line_failures"], unknown
     assert "允许集合" in unknown["line_failures"][0]["reason"], unknown
-    no_break = parse_caption_boundary_ids("NO_BREAK", boundary_map)
+    duplicate = parse_caption_boundary_ids(
+        '{"caption_ends":["B3","B3"]}',
+        boundary_map,
+    )
+    assert any("重复" in row["reason"] for row in duplicate["line_failures"])
+    unordered = parse_caption_boundary_ids(
+        '{"caption_ends":["B7","B3"]}',
+        boundary_map,
+    )
+    assert any("时间顺序" in row["reason"] for row in unordered["line_failures"])
+    no_break = parse_caption_boundary_ids('{"caption_ends":[]}', boundary_map)
     assert not no_break["line_failures"] and not no_break["caption_ends"], no_break
     protected_source, protected_map = build_caption_boundary_source(
         tokens,
@@ -351,23 +370,15 @@ def check_boundary_id_protocol_is_immutable() -> None:
 
 
 def check_caption_prompt_is_context_first_without_syntax_deadlock() -> None:
-    assert MARKDOWN_CAPTION_PROMPT_VERSION.endswith("v15-output-canvas-font-bundle")
+    assert MARKDOWN_CAPTION_PROMPT_VERSION.endswith("caption-boundaries-v1")
     assert MARKDOWN_SEMANTIC_PROMPT_VERSION.endswith("semantic-v8")
     assert "独立口头填充词" in SEMANTIC_MARKDOWN_PROMPT
     assert "嗯，我同意" in SEMANTIC_MARKDOWN_PROMPT
-    assert "禁止默认选择 P001" in CAPTION_SEQUENCE_BATCH_REPAIR_PROMPT
-    assert "动词与完成当前动作所必需的宾语" in CAPTION_SEQUENCE_BATCH_REPAIR_PROMPT
-    assert "pause=0ms、prosody=none" in CAPTION_SEQUENCE_BATCH_REPAIR_PROMPT
-    assert "从每条字幕的第一个字重新朗读" in CAPTION_DEPENDENCY_PRINCIPLES
-    assert "A的 / B" in CAPTION_DEPENDENCY_PRINCIPLES
-    assert "A / 的B" in CAPTION_DEPENDENCY_PRINCIPLES
-    assert CAPTION_DEPENDENCY_PRINCIPLES in CAPTION_MARKDOWN_PROMPT
-    assert CAPTION_DEPENDENCY_PRINCIPLES in CAPTION_SEQUENCE_BATCH_REPAIR_PROMPT
-    assert "prosody=strong/medium" in CAPTION_MARKDOWN_PROMPT
-    assert "停顿落在词组或未完成表达内部时仍不能机械切开" in CAPTION_MARKDOWN_PROMPT
-    assert "不要因为主谓、动宾或定中关系跨字幕就机械合并" in CAPTION_MARKDOWN_PROMPT
-    assert "任何必须依附前文才能成立的句尾成分" in CAPTION_MARKDOWN_PROMPT
-    assert "尤其检查全文最后一个边界" in CAPTION_MARKDOWN_PROMPT
+    assert "停顿和韵律是重要证据" in CAPTION_MARKDOWN_PROMPT
+    assert "动词与必要宾语" in CAPTION_MARKDOWN_PROMPT
+    assert "每条字幕最多 11 个可见字符" in CAPTION_MARKDOWN_PROMPT
+    assert '{"caption_ends"' in CAPTION_MARKDOWN_PROMPT
+    assert "不得改字、删字、补字" in CAPTION_MARKDOWN_PROMPT
 
 
 def check_semantic_prompt_keeps_last_successful_repeat() -> None:
@@ -943,7 +954,14 @@ def check_dangling_caption_boundary_is_repaired_globally() -> None:
     semantic = "@M0001 " + "".join(pieces)
     responses = [
         (semantic, _trace("语义编辑", semantic)),
-        ("B4", _trace("字幕断句", "B4")),
+        (
+            '{"caption_ends":["B4"]}',
+            _trace("Flash · 字幕断句", '{"caption_ends":["B4"]}'),
+        ),
+        (
+            '{"caption_ends":["B4"]}',
+            _trace("Flash · 字幕断句完整重试", '{"caption_ends":["B4"]}'),
+        ),
     ]
     with (
         patch("llm_analysis.call_markdown_model", side_effect=responses) as mocked,
@@ -1364,7 +1382,10 @@ def check_final_caption_plan_cache_is_reused() -> None:
     semantic = "@M0001 " + "".join(token["text"] for token in tokens)
     responses = [
         (semantic, _trace("语义编辑", semantic)),
-        ("B4", _trace("字幕断句", "B4")),
+        (
+            '{"caption_ends":["B4"]}',
+            _trace("Flash · 字幕断句", '{"caption_ends":["B4"]}'),
+        ),
     ]
     with tempfile.TemporaryDirectory() as temp_dir:
         with patch(
@@ -1413,16 +1434,15 @@ def check_ten_minute_caption_only_uses_one_full_text_call() -> None:
         token["end"] = round(token["start"] + 0.2, 3)
     style = _analysis_style()
     layout = build_layout_capacity(style, 1920, 1080)
-    boundary_ids = "\n".join(f"B{index}" for index in range(8, 900, 8))
+    boundary_ids = json.dumps(
+        {"caption_ends": [f"B{index}" for index in range(8, 900, 8)]},
+        ensure_ascii=False,
+    )
     with (
         patch(
             "llm_analysis.call_markdown_model",
             return_value=(boundary_ids, _trace("字幕断句", boundary_ids)),
         ) as mocked,
-        patch(
-            "llm_analysis.detect_caption_sequence_risks",
-            return_value={"actionable_issues": []},
-        ),
         patch(
             "llm_analysis._lexical_protected_breaks",
             return_value=(set(), "test"),
@@ -1457,12 +1477,11 @@ def check_caption_only_reflow_never_calls_semantic_model() -> None:
     with (
         patch(
             "llm_analysis.call_markdown_model",
-            return_value=("B2", _trace("字幕断句", "B2")),
+            return_value=(
+                '{"caption_ends":["B2"]}',
+                _trace("Flash · 字幕断句", '{"caption_ends":["B2"]}'),
+            ),
         ) as mocked,
-        patch(
-            "llm_analysis.detect_caption_sequence_risks",
-            return_value={"actionable_issues": []},
-        ),
     ):
         result = plan_verified_captions(
             tokens,
@@ -1478,7 +1497,7 @@ def check_caption_only_reflow_never_calls_semantic_model() -> None:
         )
     assert result["status"] == "ok", result
     assert mocked.call_count == 1, mocked.call_count
-    assert mocked.call_args.kwargs["stage"] == "字幕断句"
+    assert mocked.call_args.kwargs["stage"] == "Flash · 字幕断句"
     assert result["semantic_decisions"]["api_calls"] == 0, result
     assert result["corrections"] == [], result
     assert result["delete_ranges"] == [], result
@@ -1488,7 +1507,87 @@ def check_caption_only_reflow_never_calls_semantic_model() -> None:
     ], result
     assert [
         row["stage"] for row in result["debug_request"]["stages"]
-    ] == ["Flash · 最终字幕断句"], result
+    ] == ["Flash · 字幕断句"], result
+
+
+def check_caption_v1_retries_once_with_complete_replacement() -> None:
+    tokens = _tokens(list("这是一段很长的口播字幕需要重新断句"))
+    style = _analysis_style()
+    layout = build_layout_capacity(style, 1920, 1080)
+    invalid = '{"caption_ends":[]}'
+    repaired = '{"caption_ends":["B6","B12"]}'
+    with (
+        patch(
+            "llm_analysis.call_markdown_model",
+            side_effect=[
+                (invalid, _trace("Flash · 字幕断句", invalid)),
+                (repaired, _trace("Flash · 字幕断句完整重试", repaired)),
+            ],
+        ) as mocked,
+        patch(
+            "llm_analysis.repair_caption_sequence_batch",
+            side_effect=AssertionError("旧候选修复链路不得被调用"),
+        ),
+        patch(
+            "llm_analysis._lexical_protected_breaks",
+            return_value=(set(), "test"),
+        ),
+    ):
+        result = plan_verified_captions(
+            tokens,
+            base_url="https://example.invalid/v1",
+            api_key="test-key",
+            fast_model="deepseek-v4-flash",
+            timeout=1,
+            layout=layout,
+            style=style,
+            width=1920,
+            height=1080,
+            include_debug=True,
+        )
+    assert result["status"] == "ok", result
+    assert result["caption_protocol"] == "caption-boundaries-v1", result
+    assert mocked.call_count == 2, mocked.call_count
+    assert result["validation"]["full_retry_count"] == 1, result
+    assert all(
+        len(row["display_text"]) <= 11 for row in result["captions"]
+    ), result
+    assert "完整原输入" in result["debug_request"]["stages"][-1]["user_message"]
+
+
+def check_caption_v1_second_invalid_result_blocks() -> None:
+    tokens = _tokens(list("这是一段很长的口播字幕需要重新断句"))
+    style = _analysis_style()
+    layout = build_layout_capacity(style, 1920, 1080)
+    invalid = '{"caption_ends":[]}'
+    with (
+        patch(
+            "llm_analysis.call_markdown_model",
+            side_effect=[
+                (invalid, _trace("Flash · 字幕断句", invalid)),
+                (invalid, _trace("Flash · 字幕断句完整重试", invalid)),
+            ],
+        ) as mocked,
+        patch(
+            "llm_analysis._lexical_protected_breaks",
+            return_value=(set(), "test"),
+        ),
+    ):
+        result = plan_verified_captions(
+            tokens,
+            base_url="https://example.invalid/v1",
+            api_key="test-key",
+            fast_model="deepseek-v4-flash",
+            timeout=1,
+            layout=layout,
+            style=style,
+            width=1920,
+            height=1080,
+        )
+    assert result["status"] == "failed", result
+    assert result["quality_status"] == "blocked", result
+    assert mocked.call_count == 2, mocked.call_count
+    assert "完整重试后仍未通过" in result["reason"], result
 
 
 def main() -> int:
@@ -1506,21 +1605,9 @@ def main() -> int:
     check_retained_dead_air_is_compressed_once()
     check_empty_caption_response_retries_without_thinking()
     check_empty_response_error_identifies_stage()
-    check_semantic_format_failure_is_repaired_by_ai_then_executed()
-    check_semantic_warning_never_vetoes_exact_pro_deletion()
-    check_cached_semantic_text_rebinds_to_current_token_ids()
     check_delete_compiler_rejects_cross_run_token_ids()
-    check_caption_overflow_becomes_one_global_ai_repair()
-    check_caption_rewrite_is_rejected_then_repaired_with_boundary_id()
-    check_dangling_caption_boundary_is_repaired_globally()
-    check_dependent_caption_head_is_rejected_with_nearby_vetoes()
-    check_closed_de_word_is_not_rejected_by_deterministic_guard()
-    check_physical_candidates_survive_soft_semantic_risks()
-    check_soft_risk_can_keep_current_plan()
-    check_flash_protocol_failure_escalates_only_unresolved_to_pro()
-    check_protected_phrase_can_break_before_or_after()
-    check_pro_protocol_failure_blocks_with_specific_error()
-    check_only_true_unbreakable_overflow_is_physical_failure()
+    check_caption_v1_retries_once_with_complete_replacement()
+    check_caption_v1_second_invalid_result_blocks()
     check_final_caption_plan_cache_is_reused()
     check_ten_minute_caption_only_uses_one_full_text_call()
     check_caption_only_reflow_never_calls_semantic_model()

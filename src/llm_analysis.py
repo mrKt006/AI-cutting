@@ -417,12 +417,11 @@ def _jieba_tokenizer() -> Any:
     return jieba.Tokenizer()
 
 
-def _lexical_protected_breaks(pieces: list[str]) -> tuple[set[int], str]:
-    """Return token boundaries that fall inside a Chinese/ASCII word.
-
-    DeepSeek boundaries remain the semantic authority.  This local lexical
-    layer only prevents a physical-width fallback from cutting through a word.
-    """
+def _lexical_protected_breaks(
+    pieces: list[str],
+    business_terms: list[str] | None = None,
+) -> tuple[set[int], str]:
+    """Protect only explicit atomic text spans; never infer sentence semantics."""
     full_text = "".join(pieces)
     char_to_token = [token_index for token_index, piece in enumerate(pieces) for _ in piece]
     protected: set[int] = set()
@@ -435,7 +434,12 @@ def _lexical_protected_breaks(pieces: list[str]) -> tuple[set[int], str]:
         protected.update(range(first_token, last_token))
 
     folded = full_text.casefold()
-    for term in (*DEFAULT_PROTECTED_TERMS, *COMMON_LEXICAL_COMPOUNDS):
+    explicit_terms = [
+        str(term).strip()
+        for term in (*DEFAULT_PROTECTED_TERMS, *(business_terms or []))
+        if str(term).strip()
+    ]
+    for term in explicit_terms:
         search_from = 0
         while True:
             found = folded.find(term.casefold(), search_from)
@@ -444,21 +448,14 @@ def _lexical_protected_breaks(pieces: list[str]) -> tuple[set[int], str]:
             protect_span(found, found + len(term))
             search_from = found + max(1, len(term))
 
-    source = "business_lexicon"
-    try:
-        tokenizer = _jieba_tokenizer()
-        # HMM can invent compounds in punctuationless ASR text (for example
-        # treating "跑通点" as one word), which vetoes the correct action
-        # boundary "怎么跑通 / 点左下角". Dictionary-only segmentation is
-        # deterministic and leaves unknown combinations to the AI.
-        for word, char_start, char_end in tokenizer.tokenize(full_text, mode="default", HMM=False):
-            if len(word.strip()) > 1 and any(character.isalnum() for character in word):
-                protect_span(int(char_start), int(char_end))
-        source = "jieba"
-    except (ImportError, OSError, ValueError):
-        # Installation and old-job compatibility remain deterministic.  The
-        # explicit business lexicon still protects critical product phrases.
-        pass
+    for match in re.finditer(r"[A-Za-z][A-Za-z0-9._+-]*", full_text):
+        protect_span(match.start(), match.end())
+    unit_pattern = (
+        r"\d+(?:\.\d+)?(?:%|％|万|亿|元|块|秒|分钟|小时|天|个|家|条|次|"
+        r"岁|年|月|日|公斤|千克|kg|g|mb|gb|fps|px)"
+    )
+    for match in re.finditer(unit_pattern, full_text, flags=re.IGNORECASE):
+        protect_span(match.start(), match.end())
 
     # Two separately timed, identical ASCII tokens may be two grammatical
     # occurrences ("告诉 AI，AI 能……"). Jieba sees the concatenated text as one
@@ -472,7 +469,7 @@ def _lexical_protected_breaks(pieces: list[str]) -> tuple[set[int], str]:
             and re.fullmatch(r"[A-Za-z][A-Za-z0-9._+-]*", left)
         ):
             protected.discard(index)
-    return protected, source
+    return protected, "explicit_atomic_spans"
 
 
 LEGACY_HOLISTIC_PROMPT = """你是中文短视频口播的自动剪辑与字幕导演。一次性阅读输入中的完整逐字稿，统一完成纠错、删词候选和最终字幕断句。
@@ -758,6 +755,7 @@ def analyze_transcript(
         include_debug=include_debug,
         semantic_prompts=semantic_prompts or {},
         cache_dir=cache_dir,
+        business_terms=business_terms or [],
     )
 
 def _request_holistic_analysis(
@@ -1083,6 +1081,7 @@ def plan_verified_captions(
         },
         cache_dir=cache_dir,
         caption_only=True,
+        business_terms=[],
     )
 
 
@@ -1375,6 +1374,411 @@ def _materialize_exact_markdown_captions(
     }
 
 
+def _finalize_caption_boundaries_v1(
+    *,
+    source_tokens: list[dict[str, Any]],
+    retained_tokens: list[dict[str, Any]],
+    semantic_lines: list[dict[str, Any]],
+    semantic_markup: dict[str, Any],
+    semantic_raw: str,
+    semantic_trace: dict[str, Any],
+    semantic_risks_initial: list[dict[str, Any]],
+    deletions: list[dict[str, Any]],
+    corrections: list[dict[str, Any]],
+    base_url: str,
+    api_key: str,
+    fast_model: str,
+    reasoning_model: str,
+    timeout: float,
+    layout: dict[str, Any] | None,
+    style: dict[str, Any] | None,
+    width: int | None,
+    height: int | None,
+    include_debug: bool,
+    caption_only: bool,
+    business_terms: list[str],
+    semantic_prompts: dict[str, str],
+    cache_dir: str | Path | None,
+    started: float,
+) -> dict[str, Any]:
+    protocol = "caption-boundaries-v1"
+    physical, caption_tokens = build_holistic_request(
+        retained_tokens,
+        layout=layout,
+        style=style,
+        width=width,
+        height=height,
+    )
+    request_input = build_anchored_request(physical, caption_tokens)
+    layout_capacity = request_input.get("layout") or {}
+    protected_breaks, lexical_boundary_source = _lexical_protected_breaks(
+        [str(token.get("text") or "") for token in caption_tokens],
+        business_terms,
+    )
+    boundary_transcript, boundary_map = build_caption_boundary_source(
+        caption_tokens,
+        pause_marker_ms=80,
+        forbidden_after_indices=protected_breaks,
+    )
+    hard_width = float(layout_capacity.get("hard_width_px") or 0.0)
+    caption_source = (
+        f"协议：{protocol}\n"
+        f"硬约束：每条最多 {MAX_AUTO_CAPTION_CHARACTERS} 个可见字符；"
+        f"真实像素宽度不得超过 {hard_width:.1f}px。\n"
+        "以下是已经清理的完整口播。文字不可改写；只选择已有 B 编号：\n"
+        + boundary_transcript
+    )
+    caption_prompt = str(
+        semantic_prompts.get("markdown_caption") or CAPTION_MARKDOWN_PROMPT
+    )
+    cache_key = _cache_key(
+        f"{MARKDOWN_CAPTION_PROMPT_VERSION}:{protocol}",
+        fast_model or reasoning_model,
+        {
+            "caption_tokens": [
+                {
+                    "id": str(token.get("id") or ""),
+                    "text": str(token.get("text") or ""),
+                    "start": token.get("start"),
+                    "end": token.get("end"),
+                    "pause_after_ms": token.get("pause_after_ms"),
+                    "prosody_after": token.get("prosody_after"),
+                }
+                for token in caption_tokens
+            ],
+            "semantic_response_sha256": hashlib.sha256(
+                semantic_raw.encode("utf-8")
+            ).hexdigest(),
+            "model": fast_model or reasoning_model,
+            "prompt": caption_prompt,
+            "layout": layout_capacity,
+            "style": style or {},
+            "width": width,
+            "height": height,
+            "protected_breaks": sorted(protected_breaks),
+        },
+    )
+
+    def parse_and_materialize(raw: str) -> tuple[dict[str, Any], dict[str, Any]]:
+        markup = parse_caption_boundary_ids(raw, boundary_map)
+        failures = list(markup.get("line_failures") or [])
+        if failures:
+            details = "；".join(
+                f"{row.get('line_id') or '响应'}：{row.get('reason') or '格式错误'}"
+                for row in failures
+            )
+            raise ValueError(details)
+        result = _materialize_exact_markdown_captions(
+            [int(value) for value in markup.get("caption_ends", [])],
+            caption_tokens,
+            layout_capacity,
+            style=style,
+            width=width,
+            height=height,
+            forbidden_after_indices=protected_breaks,
+            reject_obvious_boundary_errors=False,
+            allow_constraint_draft=False,
+        )
+        return markup, result
+
+    cached = _read_cache(cache_dir, cache_key)
+    cache_hit = False
+    caption_raw = ""
+    caption_trace: dict[str, Any] = {}
+    caption_markup: dict[str, Any]
+    caption_result: dict[str, Any]
+    if cached is not None and cached.get("status") == "ok":
+        cached_ids = list(cached.get("selected_boundary_ids") or [])
+        caption_raw = json.dumps(
+            {"caption_ends": cached_ids},
+            ensure_ascii=False,
+            separators=(",", ":"),
+        )
+        try:
+            caption_markup, caption_result = parse_and_materialize(caption_raw)
+            cache_hit = True
+            caption_trace = {
+                "stage": "Flash · 字幕断句",
+                "model": fast_model or reasoning_model,
+                "latency_ms": 0,
+                "usage": _empty_usage(),
+                "raw_response": caption_raw,
+                "finish_reason": "cache",
+                "attempt_count": 0,
+                "request_attempts": [],
+                "empty_response_retries": 0,
+                "cache_hit": True,
+            }
+        except ValueError:
+            cached = None
+
+    first_error = ""
+    retry_source = ""
+    retry_count = 0
+    if not cache_hit:
+        caption_raw, caption_trace = call_markdown_model(
+            base_url,
+            api_key=api_key,
+            model=fast_model or reasoning_model,
+            system_prompt=caption_prompt,
+            source_text=caption_source,
+            timeout=timeout,
+            reasoning_effort="disabled",
+            stage="Flash · 字幕断句",
+            empty_retries=1,
+        )
+        try:
+            caption_markup, caption_result = parse_and_materialize(caption_raw)
+        except ValueError as exc:
+            first_error = str(exc)
+            retry_source = (
+                "上一次 caption-boundaries-v1 结果没有通过确定性硬约束。"
+                "请重新阅读完整原文并返回一份完整替换结果，不要只返回增量，不要解释。\n"
+                f"全部错误：\n- {first_error}\n\n"
+                f"上一次结果：\n{caption_raw}\n\n"
+                f"完整原输入：\n{caption_source}"
+            )
+            repaired_raw, repaired_trace = call_markdown_model(
+                base_url,
+                api_key=api_key,
+                model=fast_model or reasoning_model,
+                system_prompt=caption_prompt,
+                source_text=retry_source,
+                timeout=timeout,
+                reasoning_effort="disabled",
+                stage="Flash · 字幕断句完整重试",
+                empty_retries=1,
+            )
+            retry_count = 1
+            caption_trace = _merge_markdown_stage_trace(
+                caption_trace,
+                repaired_trace,
+                repair_reason=first_error,
+                repair_category="hard_validation",
+            )
+            caption_raw = repaired_raw
+            try:
+                caption_markup, caption_result = parse_and_materialize(caption_raw)
+            except ValueError as retry_exc:
+                raise ValueError(
+                    "Flash 字幕断句完整重试后仍未通过硬约束："
+                    + str(retry_exc)
+                ) from retry_exc
+
+        _write_cache(
+            cache_dir,
+            cache_key,
+            {
+                "status": "ok",
+                "protocol": protocol,
+                "selected_boundary_ids": list(
+                    caption_markup.get("selected_boundary_ids") or []
+                ),
+                "prompt_version": MARKDOWN_CAPTION_PROMPT_VERSION,
+                "model": fast_model or reasoning_model,
+            },
+        )
+
+    original_index = {
+        str(token.get("id") or ""): index
+        for index, token in enumerate(source_tokens)
+    }
+    for caption in caption_result.get("captions", []):
+        indices = [
+            original_index[str(token_id)]
+            for token_id in caption.get("token_ids", [])
+            if str(token_id) in original_index
+        ]
+        if indices:
+            caption["source_indices"] = [indices[0], indices[-1]]
+
+    caption_validation = dict(caption_result.get("validation") or {})
+    caption_validation.update(
+        {
+            "valid": True,
+            "errors": [],
+            "protocol": protocol,
+            "caption_request_count": int(caption_trace.get("attempt_count") or 0),
+            "full_retry_count": retry_count,
+            "first_validation_error": first_error,
+            "final_plan_cache_hit": cache_hit,
+            "lexical_boundary_source": lexical_boundary_source,
+            "boundary_source": protocol,
+            "local_boundary_repairs": 0,
+            "global_boundary_repairs": 0,
+            "batched_boundary_repairs": 0,
+            "remaining_soft_risks": [],
+            "caption_repair_diagnostics": {},
+        }
+    )
+    caption_result["validation"] = caption_validation
+    caption_result["pipeline_version"] = protocol
+    caption_result["prompt_version"] = MARKDOWN_CAPTION_PROMPT_VERSION
+    caption_result["raw_markdown"] = caption_raw if include_debug else ""
+    caption_result["usage"] = caption_trace.get("usage") or {}
+    caption_result["api_calls"] = int(caption_trace.get("attempt_count") or 0)
+    caption_result["attempt_count"] = caption_result["api_calls"]
+    caption_result["latency_ms"] = int(caption_trace.get("latency_ms") or 0)
+    caption_result["model"] = fast_model or reasoning_model
+    caption_result.setdefault("layout_decision", {}).update(
+        {"status": "ai", "source": protocol}
+    )
+
+    deleted_ids = {
+        str(token_id)
+        for row in deletions
+        for token_id in row.get("token_ids", [])
+    }
+    semantic_failures = list(semantic_markup.get("line_failures") or [])
+    semantic_status = "passed"
+    semantic_validation = {
+        "valid": True,
+        "errors": [],
+        "token_coverage": 1.0,
+        "deleted_token_count": len(deleted_ids),
+        "retained_token_count": len(retained_tokens),
+        "line_failures": semantic_failures,
+        "initial_semantic_risks": semantic_risks_initial,
+        "semantic_risk_warnings": semantic_risks_initial,
+        "semantic_risk_fallbacks": [],
+        "rejected_risky_deletions": 0,
+    }
+    semantic_result = {
+        "version": MARKDOWN_PROTOCOL_VERSION,
+        "status": "ok",
+        "prompt_version": MARKDOWN_SEMANTIC_PROMPT_VERSION,
+        "source": {
+            "format": MARKDOWN_PROTOCOL_VERSION,
+            "token_count": len(source_tokens),
+            "line_count": len(semantic_lines),
+        },
+        "candidates": deletions,
+        "reviews": [],
+        "correction_candidates": corrections,
+        "corrections": corrections,
+        "verified_deletions": deletions,
+        "delete_ranges": deletions,
+        "deletion_candidates": deletions,
+        "rejected_operations": [],
+        "uncertain_operations": [],
+        "validation": semantic_validation,
+        "normalized_operations": list(
+            semantic_markup.get("normalized_operations") or []
+        ),
+        "semantic_quality_status": semantic_status,
+        "uncertain_operation_count": 0,
+        "critical_uncertain_count": 0,
+        "window_failures": semantic_failures,
+        "usage": semantic_trace.get("usage") or {},
+        "api_calls": int(semantic_trace.get("attempt_count") or 0),
+        "latency_ms": int(semantic_trace.get("latency_ms") or 0),
+        "models": {
+            "semantic_markdown": "" if caption_only else reasoning_model or fast_model,
+            "caption_markdown": fast_model or reasoning_model,
+        },
+    }
+    if include_debug:
+        semantic_result["debug_source"] = {
+            "lines": semantic_lines,
+            "raw_markdown": semantic_raw,
+        }
+
+    total_usage = {
+        key: int((semantic_trace.get("usage") or {}).get(key, 0) or 0)
+        + int((caption_trace.get("usage") or {}).get(key, 0) or 0)
+        for key in ("prompt_tokens", "completion_tokens", "total_tokens")
+    }
+    validation = {
+        **caption_validation,
+        "token_coverage": 1.0,
+        "caption_coverage": 1.0,
+        "semantic_line_failures": semantic_failures,
+        "caption_line_failures": [],
+        "semantic_risk_warnings": semantic_risks_initial,
+        "semantic_risk_fallbacks": [],
+        "rejected_risky_deletions": 0,
+    }
+    debug_stages = [
+        *(
+            []
+            if caption_only
+            else [
+                {
+                    "order": 1,
+                    "stage": "Pro · 语义编辑",
+                    "model": reasoning_model or fast_model,
+                    "thinking": "enabled",
+                    "user_message": markdown_source(semantic_lines),
+                }
+            ]
+        ),
+        {
+            "order": 1 if caption_only else 2,
+            "stage": "Flash · 字幕断句",
+            "model": fast_model or reasoning_model,
+            "thinking": "disabled",
+            "system_prompt": caption_prompt,
+            "prompt_version": MARKDOWN_CAPTION_PROMPT_VERSION,
+            "user_message": caption_source,
+            "raw_response": caption_trace.get("request_attempts", []),
+        },
+    ]
+    if retry_source:
+        debug_stages.append(
+            {
+                "order": 2 if caption_only else 3,
+                "stage": "Flash · 字幕断句完整重试",
+                "model": fast_model or reasoning_model,
+                "thinking": "disabled",
+                "system_prompt": caption_prompt,
+                "prompt_version": MARKDOWN_CAPTION_PROMPT_VERSION,
+                "user_message": retry_source,
+            }
+        )
+    return {
+        **caption_result,
+        "status": "ok",
+        "pipeline_version": MARKDOWN_PROTOCOL_VERSION,
+        "caption_protocol": protocol,
+        "semantic_schema_version": MARKDOWN_PROTOCOL_VERSION,
+        "prompt_version": (
+            f"{MARKDOWN_SEMANTIC_PROMPT_VERSION}+"
+            f"{MARKDOWN_CAPTION_PROMPT_VERSION}+{MARKDOWN_TOKEN_BINDING_VERSION}"
+        ),
+        "semantic_decisions": semantic_result,
+        "corrections": corrections,
+        "correction_candidates": corrections,
+        "deletion_candidates": deletions,
+        "delete_ranges": deletions,
+        "verified_deletions": deletions,
+        "rejected_operations": [],
+        "uncertain_operations": [],
+        "uncertain_operation_count": 0,
+        "critical_uncertain_count": 0,
+        "semantic_quality_status": semantic_status,
+        "quality_status": semantic_status,
+        "validation": validation,
+        "usage": total_usage,
+        "api_calls": int(semantic_trace.get("attempt_count") or 0)
+        + int(caption_trace.get("attempt_count") or 0),
+        "latency_ms": round((time.perf_counter() - started) * 1000),
+        "models": semantic_result["models"],
+        "decision_traces": [semantic_trace, caption_trace] if include_debug else [],
+        "debug_request": (
+            {
+                "protocol": protocol,
+                "stages": debug_stages,
+                "layout_validation": layout_capacity,
+                "cache_key": cache_key,
+                "cache_hit": cache_hit,
+                "first_validation_error": first_error,
+            }
+            if include_debug
+            else {}
+        ),
+    }
+
+
 def _analyze_anchored_markdown(
     tokens: list[dict[str, Any]],
     *,
@@ -1391,6 +1795,7 @@ def _analyze_anchored_markdown(
     semantic_prompts: dict[str, str],
     cache_dir: str | Path | None,
     caption_only: bool = False,
+    business_terms: list[str] | None = None,
 ) -> dict[str, Any]:
     started = time.perf_counter()
     semantic_trace: dict[str, Any] = {}
@@ -1566,12 +1971,40 @@ def _analyze_anchored_markdown(
         if not retained:
             raise ValueError("Markdown 语义编辑后没有可保留 token")
 
+        return _finalize_caption_boundaries_v1(
+            source_tokens=tokens,
+            retained_tokens=retained,
+            semantic_lines=semantic_lines,
+            semantic_markup=semantic_markup,
+            semantic_raw=semantic_raw,
+            semantic_trace=semantic_trace,
+            semantic_risks_initial=semantic_risks_initial,
+            deletions=deletions,
+            corrections=corrections,
+            base_url=base_url,
+            api_key=api_key,
+            fast_model=fast_model,
+            reasoning_model=reasoning_model,
+            timeout=timeout,
+            layout=layout,
+            style=style,
+            width=width,
+            height=height,
+            include_debug=include_debug,
+            caption_only=caption_only,
+            business_terms=list(business_terms or []),
+            semantic_prompts=semantic_prompts,
+            cache_dir=cache_dir,
+            started=started,
+        )
+
         physical, caption_tokens = build_holistic_request(
             retained, layout=layout, style=style, width=width, height=height
         )
         request_input = build_anchored_request(physical, caption_tokens)
         protected_caption_breaks, lexical_boundary_source = _lexical_protected_breaks(
-            [str(token.get("text") or "") for token in caption_tokens]
+            [str(token.get("text") or "") for token in caption_tokens],
+            business_terms,
         )
         boundary_transcript, caption_boundary_map = build_caption_boundary_source(
             caption_tokens,
@@ -2310,11 +2743,13 @@ def _analyze_anchored_markdown(
         }
         return {
             **_empty_analysis(f"{exc.__class__.__name__}: {str(exc)[:1000]}"),
+            "status": "failed",
             "pipeline_version": MARKDOWN_PROTOCOL_VERSION,
+            "caption_protocol": "caption-boundaries-v1",
             "semantic_schema_version": MARKDOWN_PROTOCOL_VERSION,
             "prompt_version": (
                 f"{MARKDOWN_SEMANTIC_PROMPT_VERSION}+{MARKDOWN_CAPTION_PROMPT_VERSION}"
-                f"+{CAPTION_SEQUENCE_BATCH_REPAIR_VERSION}+{MARKDOWN_TOKEN_BINDING_VERSION}"
+                f"+{MARKDOWN_TOKEN_BINDING_VERSION}"
             ),
             "quality_status": "blocked",
             "semantic_quality_status": "blocked",

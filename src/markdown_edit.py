@@ -14,7 +14,7 @@ from caption_prompt_policy import CAPTION_DEPENDENCY_PRINCIPLES
 MARKDOWN_PROTOCOL_VERSION = "anchored-markdown-v2"
 MARKDOWN_SEMANTIC_PROMPT_VERSION = "2026-07-26-anchored-markdown-semantic-v8"
 MARKDOWN_TOKEN_BINDING_VERSION = "2026-07-24-token-binding-v2"
-MARKDOWN_CAPTION_PROMPT_VERSION = "2026-07-30-boundary-id-caption-v15-output-canvas-font-bundle"
+MARKDOWN_CAPTION_PROMPT_VERSION = "2026-07-31-caption-boundaries-v1"
 SEMANTIC_PAUSE_MARKER_MS = 450
 SEMANTIC_LINE_SPLIT_PAUSE_MS = 1000
 SEMANTIC_LINE_CAPACITY_SLACK = 24
@@ -81,6 +81,26 @@ NO_BREAK
 10. 第一条和最后一条也必须自然；一条字幕若只有依附性成分，即使它具有语气作用或位于整段末尾，也仍然属于无效断句。
 11. 输出前按所选编号还原全文：逐条复算字符数，结合真实停顿连续朗读相邻两条，并检查最后一条。发现超长、拆词、歧义、回读或孤字就重新选择编号。
 """ + "\n\n" + CAPTION_DEPENDENCY_PRINCIPLES
+
+# Production caption planning deliberately uses a short contract. The model
+# chooses semantic boundaries; deterministic code only validates the returned
+# IDs, token coverage, character count and measured width.
+CAPTION_MARKDOWN_PROMPT = """你是中文口播视频的字幕断句导演。
+
+输入文字已经完成纠错和删词，是不可改写的事实源。文字之间的 <B编号> 是程序提供的合法字幕边界；pause 和 prosody 是真实声音证据。
+
+你的任务是通读完整口播，选择最终字幕边界。遵守以下规则：
+1. 每条字幕都要让观众当下自然理解，优先保留完整的表达单位。
+2. 停顿和韵律是重要证据，但不能凌驾于明显的语法和语义关系。
+3. 不要拆开否定结构、动词与必要宾语、修饰语与中心词、连续英文、数字单位或明确业务词。
+4. 有明显自然停顿时优先在该处断开；没有明显停顿但超过容量时，在最自然的语义边界断开。
+5. 每条字幕最多 11 个可见字符，并且不得超过输入给出的真实像素宽度。
+6. 只能选择输入中真实存在的 B 编号；不得改字、删字、补字、调序或创造编号。
+
+只返回一个 JSON 对象，不要代码块，不要解释：
+{"caption_ends":["B6","B12","B20"]}
+
+caption_ends 必须严格按时间递增。最后一个 token 不需要边界；全文只需一条字幕时返回空数组。"""
 
 _LINE_RE = re.compile(r"^@(M|C)(\d{4})\s+(.*)$")
 _PAUSE_RE = re.compile(r"\[(\d+(?:\.\d+)?)s\]")
@@ -223,7 +243,7 @@ def build_caption_boundary_source(
 def parse_caption_boundary_ids(
     raw: str, boundary_map: dict[str, int]
 ) -> dict[str, Any]:
-    """Parse a finite selection of known boundary IDs without accepting transcript text."""
+    """Parse the strict caption-boundaries-v1 finite-boundary response."""
     value = _strip_fence(raw)
     failures: list[dict[str, Any]] = []
     if not value:
@@ -236,24 +256,39 @@ def parse_caption_boundary_ids(
             "valid_line_count": 0,
             "raw_response": raw,
         }
-    if value == "NO_BREAK":
-        return {
-            "caption_ends": [],
-            "selected_boundary_ids": [],
-            "line_failures": [],
-            "line_count": 1,
-            "valid_line_count": 1,
-            "raw_response": raw,
-        }
-    pieces = [piece for piece in re.split(r"[\s,，]+", value) if piece]
+    try:
+        payload = json.loads(value)
+    except json.JSONDecodeError as exc:
+        failures.append(
+            {
+                "line_id": "",
+                "reason": f"必须返回 caption-boundaries-v1 JSON：{exc.msg}",
+            }
+        )
+        payload = {}
+    if not isinstance(payload, dict):
+        failures.append({"line_id": "", "reason": "返回值必须是 JSON 对象"})
+        payload = {}
+    extra_keys = sorted(set(payload) - {"caption_ends"})
+    if extra_keys:
+        failures.append(
+            {
+                "line_id": "",
+                "reason": "JSON 只能包含 caption_ends，发现：" + "、".join(extra_keys),
+            }
+        )
+    pieces = payload.get("caption_ends", [])
+    if not isinstance(pieces, list):
+        failures.append({"line_id": "", "reason": "caption_ends 必须是数组"})
+        pieces = []
     selected: list[str] = []
     ends: list[int] = []
     previous = -1
     for piece in pieces:
-        if not _BOUNDARY_ID_RE.fullmatch(piece):
+        if not isinstance(piece, str) or not _BOUNDARY_ID_RE.fullmatch(piece):
             failures.append({
                 "line_id": "",
-                "reason": f"只允许返回边界编号，发现非法内容“{piece[:40]}”",
+                "reason": f"caption_ends 只允许边界编号，发现“{str(piece)[:40]}”",
             })
             continue
         if piece not in boundary_map:
@@ -276,9 +311,10 @@ def parse_caption_boundary_ids(
         "caption_ends": ends,
         "selected_boundary_ids": selected,
         "line_failures": failures,
-        "line_count": len(pieces),
+        "line_count": 1,
         "valid_line_count": len(selected),
         "raw_response": raw,
+        "protocol": "caption-boundaries-v1",
     }
 
 
