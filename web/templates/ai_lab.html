@@ -351,7 +351,7 @@
           <div><span>纠错</span><strong>${data.corrections.length}</strong></div>
           <div><span>删除</span><strong>${data.deletions.length}</strong></div>
           <div><span>模型调用</span><strong>${data.api_calls || 0} 次</strong></div>
-          <div><span>字幕修复</span><strong>${Number(data.caption_repair_diagnostics?.task_count || 0)} 个窗口</strong><small>扩大 ${Number(data.caption_repair_diagnostics?.window_expansion_count || 0)} 次 · Flash重试 ${Number(data.caption_repair_diagnostics?.flash_retry_count || 0)} · Pro升级 ${Number(data.caption_repair_diagnostics?.pro_escalation_count || 0)}</small></div>
+          <div><span>字幕协议</span><strong>${escapeHtml(data.caption_protocol || "caption-boundaries-v1")}</strong><small>Flash请求 ${Number(data.caption_request_count || 0)} 次 · 完整重试 ${Number(data.caption_full_retry_count || 0)} 次 · ${data.caption_plan_cache_hit ? "命中缓存" : "新规划"}</small></div>
           <div><span>Token</span><strong>${Number(data.usage?.total_tokens || 0).toLocaleString()}</strong></div>
           <div><span>模型 / 耗时</span><strong>${escapeHtml(data.models?.fast || data.model || "暂无")} · ${(Number(data.latency_ms || 0) / 1000).toFixed(1)}s</strong><small>${escapeHtml(data.prompt_version || "")}</small></div>`;
         const errors = data.errors || [];

@@ -59,6 +59,9 @@ from subtitle_layout import (
 PROMPT_VERSION = MARKDOWN_PROTOCOL_VERSION
 SEMANTIC_SCHEMA_VERSION = MARKDOWN_PROTOCOL_VERSION
 SCHEMA_VERSION = "ai-cutting-decisions-v1"
+CAPTION_SINGLE_REQUEST_MAX_CHARS = 48_000
+CAPTION_CHUNK_TARGET_CHARS = 14_000
+CAPTION_CHUNK_CONTEXT_TOKENS = 24
 
 DEFAULT_PROTECTED_TERMS = (
     "产品信息", "获客体系", "获客系统", "获客视频", "企业微信", "视频号", "左上角", "左下角",
@@ -1428,6 +1431,61 @@ def _finalize_caption_boundaries_v1(
         "以下是已经清理的完整口播。文字不可改写；只选择已有 B 编号：\n"
         + boundary_transcript
     )
+    chunk_ranges: list[tuple[int, int]] = []
+    if len(caption_source) > CAPTION_SINGLE_REQUEST_MAX_CHARS:
+        start_i = 0
+        while start_i < len(caption_tokens):
+            visible = 0
+            target_end = start_i
+            while target_end < len(caption_tokens):
+                visible += len(str(caption_tokens[target_end].get("text") or "")) + 28
+                if visible >= CAPTION_CHUNK_TARGET_CHARS:
+                    break
+                target_end += 1
+            if target_end >= len(caption_tokens) - 1:
+                chunk_ranges.append((start_i, len(caption_tokens) - 1))
+                break
+            search_start = max(start_i, target_end - max(32, (target_end - start_i) // 3))
+            candidates = [
+                index
+                for index in range(search_start, target_end + 1)
+                if index not in protected_breaks
+            ]
+            if not candidates:
+                candidates = [
+                    index
+                    for index in range(start_i, target_end + 1)
+                    if index not in protected_breaks
+                ]
+            if not candidates:
+                raise ValueError(
+                    "字幕全文超过模型安全输入量，但当前范围没有可用于分块的合法边界"
+                )
+
+            def chunk_boundary_score(index: int) -> tuple[float, int]:
+                token = caption_tokens[index]
+                pause_ms = float(token.get("pause_after_ms") or 0)
+                if pause_ms <= 0 and index + 1 < len(caption_tokens):
+                    pause_ms = max(
+                        0.0,
+                        (
+                            float(caption_tokens[index + 1].get("start") or 0)
+                            - float(token.get("end") or 0)
+                        )
+                        * 1000,
+                    )
+                prosody = token.get("prosody_after") or {}
+                strength = str(prosody.get("prosody_strength") or "")
+                bonus = {"strong": 1200.0, "medium": 600.0}.get(strength, 0.0)
+                return pause_ms + bonus, index
+
+            end_i = max(candidates, key=chunk_boundary_score)
+            if end_i < start_i:
+                raise ValueError("字幕长文分块没有取得有效进展")
+            chunk_ranges.append((start_i, end_i))
+            start_i = end_i + 1
+    else:
+        chunk_ranges = [(0, len(caption_tokens) - 1)]
     caption_prompt = str(
         semantic_prompts.get("markdown_caption") or CAPTION_MARKDOWN_PROMPT
     )
@@ -1481,6 +1539,187 @@ def _finalize_caption_boundaries_v1(
         )
         return markup, result
 
+    def request_chunked_boundaries() -> tuple[
+        str, dict[str, Any], dict[str, Any], dict[str, Any], str, int
+    ]:
+        selected_ids: list[str] = []
+        chunk_traces: list[dict[str, Any]] = []
+        first_chunk_error = ""
+        chunk_retry_count = 0
+        total_usage = _empty_usage()
+        total_latency = 0
+        total_attempts = 0
+        for chunk_index, (start_i, end_i) in enumerate(chunk_ranges, start=1):
+            owned = caption_tokens[start_i : end_i + 1]
+            local_forbidden = {
+                index - start_i
+                for index in protected_breaks
+                if start_i <= index <= end_i
+            }
+            owned_text, owned_map = build_caption_boundary_source(
+                owned,
+                pause_marker_ms=80,
+                forbidden_after_indices=local_forbidden,
+                boundary_index_offset=start_i,
+                include_terminal_boundary=end_i + 1 < len(caption_tokens),
+            )
+            before = "".join(
+                str(token.get("text") or "")
+                for token in caption_tokens[
+                    max(0, start_i - CAPTION_CHUNK_CONTEXT_TOKENS) : start_i
+                ]
+            )
+            after = "".join(
+                str(token.get("text") or "")
+                for token in caption_tokens[
+                    end_i + 1 : end_i + 1 + CAPTION_CHUNK_CONTEXT_TOKENS
+                ]
+            )
+            terminal_id = f"B{end_i + 1}" if end_i + 1 < len(caption_tokens) else ""
+            chunk_source = (
+                f"协议：{protocol}；这是超长文稿的第 {chunk_index}/{len(chunk_ranges)} 块。\n"
+                f"硬约束：每条最多 {MAX_AUTO_CAPTION_CHARACTERS} 个可见字符；"
+                f"真实像素宽度不得超过 {hard_width:.1f}px。\n"
+                f"只读前文（不得为它返回边界）：{before or '无'}\n"
+                f"本块负责正文：{owned_text}\n"
+                f"只读后文（不得为它返回边界）：{after or '无'}\n"
+                + (
+                    f"必须把 {terminal_id} 作为本块最后一个 caption_ends，"
+                    "以保证与下一块安全衔接。\n"
+                    if terminal_id
+                    else ""
+                )
+                + "只能返回本块负责正文中已有的 B 编号。"
+            )
+
+            def parse_chunk(raw: str) -> tuple[dict[str, Any], dict[str, Any]]:
+                parsed = parse_caption_boundary_ids(raw, owned_map)
+                failures = list(parsed.get("line_failures") or [])
+                if terminal_id and (
+                    not parsed.get("selected_boundary_ids")
+                    or parsed["selected_boundary_ids"][-1] != terminal_id
+                ):
+                    failures.append(
+                        {
+                            "line_id": terminal_id,
+                            "reason": "分块结果必须以负责范围的终止边界结束",
+                        }
+                    )
+                if failures:
+                    raise ValueError(
+                        "；".join(
+                            f"{row.get('line_id') or '响应'}：{row.get('reason') or '格式错误'}"
+                            for row in failures
+                        )
+                    )
+                local_ends = [
+                    int(value) - start_i
+                    for value in parsed.get("caption_ends", [])
+                ]
+                if terminal_id and local_ends and local_ends[-1] == len(owned) - 1:
+                    local_ends.pop()
+                materialized = _materialize_exact_markdown_captions(
+                    local_ends,
+                    owned,
+                    layout_capacity,
+                    style=style,
+                    width=width,
+                    height=height,
+                    forbidden_after_indices=local_forbidden,
+                    reject_obvious_boundary_errors=False,
+                    allow_constraint_draft=False,
+                )
+                return parsed, materialized
+
+            raw, trace = call_markdown_model(
+                base_url,
+                api_key=api_key,
+                model=fast_model or reasoning_model,
+                system_prompt=caption_prompt,
+                source_text=chunk_source,
+                timeout=timeout,
+                reasoning_effort="disabled",
+                stage=f"Flash · 字幕断句（长文块 {chunk_index}）",
+                empty_retries=1,
+            )
+            try:
+                parsed, _ = parse_chunk(raw)
+            except ValueError as exc:
+                error = str(exc)
+                if not first_chunk_error:
+                    first_chunk_error = error
+                repair_source = (
+                    "上一次分块结果没有通过硬约束。请返回本块完整替换结果，不要解释。\n"
+                    f"全部错误：\n- {error}\n\n"
+                    f"上一次结果：\n{raw}\n\n"
+                    f"本块完整原输入：\n{chunk_source}"
+                )
+                raw, retry_trace = call_markdown_model(
+                    base_url,
+                    api_key=api_key,
+                    model=fast_model or reasoning_model,
+                    system_prompt=caption_prompt,
+                    source_text=repair_source,
+                    timeout=timeout,
+                    reasoning_effort="disabled",
+                    stage=f"Flash · 字幕断句完整重试（长文块 {chunk_index}）",
+                    empty_retries=1,
+                )
+                trace = _merge_markdown_stage_trace(
+                    trace,
+                    retry_trace,
+                    repair_reason=error,
+                    repair_category="hard_validation",
+                )
+                chunk_retry_count += 1
+                try:
+                    parsed, _ = parse_chunk(raw)
+                except ValueError as retry_exc:
+                    raise ValueError(
+                        f"Flash 字幕断句第 {chunk_index} 块完整重试后仍未通过硬约束："
+                        + str(retry_exc)
+                    ) from retry_exc
+            selected_ids.extend(parsed.get("selected_boundary_ids") or [])
+            chunk_traces.append(
+                {
+                    **trace,
+                    "chunk_index": chunk_index,
+                    "chunk_count": len(chunk_ranges),
+                    "responsible_range": [start_i, end_i],
+                    "source_text": chunk_source,
+                }
+            )
+            total_latency += int(trace.get("latency_ms") or 0)
+            total_attempts += int(trace.get("attempt_count") or 0)
+            for key in total_usage:
+                total_usage[key] += int((trace.get("usage") or {}).get(key) or 0)
+        combined_raw = json.dumps(
+            {"caption_ends": selected_ids},
+            ensure_ascii=False,
+            separators=(",", ":"),
+        )
+        parsed, materialized = parse_and_materialize(combined_raw)
+        combined_trace = {
+            "stage": "Flash · 字幕断句（长文分块）",
+            "model": fast_model or reasoning_model,
+            "latency_ms": total_latency,
+            "usage": total_usage,
+            "raw_response": combined_raw,
+            "finish_reason": "chunked",
+            "attempt_count": total_attempts,
+            "request_attempts": chunk_traces,
+            "empty_response_retries": 0,
+            "chunk_count": len(chunk_ranges),
+        }
+        return (
+            combined_raw,
+            combined_trace,
+            parsed,
+            materialized,
+            first_chunk_error,
+            chunk_retry_count,
+        )
+
     cached = _read_cache(cache_dir, cache_key)
     cache_hit = False
     caption_raw = ""
@@ -1516,54 +1755,64 @@ def _finalize_caption_boundaries_v1(
     retry_source = ""
     retry_count = 0
     if not cache_hit:
-        caption_raw, caption_trace = call_markdown_model(
-            base_url,
-            api_key=api_key,
-            model=fast_model or reasoning_model,
-            system_prompt=caption_prompt,
-            source_text=caption_source,
-            timeout=timeout,
-            reasoning_effort="disabled",
-            stage="Flash · 字幕断句",
-            empty_retries=1,
-        )
-        try:
-            caption_markup, caption_result = parse_and_materialize(caption_raw)
-        except ValueError as exc:
-            first_error = str(exc)
-            retry_source = (
-                "上一次 caption-boundaries-v1 结果没有通过确定性硬约束。"
-                "请重新阅读完整原文并返回一份完整替换结果，不要只返回增量，不要解释。\n"
-                f"全部错误：\n- {first_error}\n\n"
-                f"上一次结果：\n{caption_raw}\n\n"
-                f"完整原输入：\n{caption_source}"
-            )
-            repaired_raw, repaired_trace = call_markdown_model(
+        if len(chunk_ranges) > 1:
+            (
+                caption_raw,
+                caption_trace,
+                caption_markup,
+                caption_result,
+                first_error,
+                retry_count,
+            ) = request_chunked_boundaries()
+        else:
+            caption_raw, caption_trace = call_markdown_model(
                 base_url,
                 api_key=api_key,
                 model=fast_model or reasoning_model,
                 system_prompt=caption_prompt,
-                source_text=retry_source,
+                source_text=caption_source,
                 timeout=timeout,
                 reasoning_effort="disabled",
-                stage="Flash · 字幕断句完整重试",
+                stage="Flash · 字幕断句",
                 empty_retries=1,
             )
-            retry_count = 1
-            caption_trace = _merge_markdown_stage_trace(
-                caption_trace,
-                repaired_trace,
-                repair_reason=first_error,
-                repair_category="hard_validation",
-            )
-            caption_raw = repaired_raw
             try:
                 caption_markup, caption_result = parse_and_materialize(caption_raw)
-            except ValueError as retry_exc:
-                raise ValueError(
-                    "Flash 字幕断句完整重试后仍未通过硬约束："
-                    + str(retry_exc)
-                ) from retry_exc
+            except ValueError as exc:
+                first_error = str(exc)
+                retry_source = (
+                    "上一次 caption-boundaries-v1 结果没有通过确定性硬约束。"
+                    "请重新阅读完整原文并返回一份完整替换结果，不要只返回增量，不要解释。\n"
+                    f"全部错误：\n- {first_error}\n\n"
+                    f"上一次结果：\n{caption_raw}\n\n"
+                    f"完整原输入：\n{caption_source}"
+                )
+                repaired_raw, repaired_trace = call_markdown_model(
+                    base_url,
+                    api_key=api_key,
+                    model=fast_model or reasoning_model,
+                    system_prompt=caption_prompt,
+                    source_text=retry_source,
+                    timeout=timeout,
+                    reasoning_effort="disabled",
+                    stage="Flash · 字幕断句完整重试",
+                    empty_retries=1,
+                )
+                retry_count = 1
+                caption_trace = _merge_markdown_stage_trace(
+                    caption_trace,
+                    repaired_trace,
+                    repair_reason=first_error,
+                    repair_category="hard_validation",
+                )
+                caption_raw = repaired_raw
+                try:
+                    caption_markup, caption_result = parse_and_materialize(caption_raw)
+                except ValueError as retry_exc:
+                    raise ValueError(
+                        "Flash 字幕断句完整重试后仍未通过硬约束："
+                        + str(retry_exc)
+                    ) from retry_exc
 
         _write_cache(
             cache_dir,
@@ -1599,6 +1848,7 @@ def _finalize_caption_boundaries_v1(
             "errors": [],
             "protocol": protocol,
             "caption_request_count": int(caption_trace.get("attempt_count") or 0),
+            "caption_chunk_count": len(chunk_ranges),
             "full_retry_count": retry_count,
             "first_validation_error": first_error,
             "final_plan_cache_hit": cache_hit,

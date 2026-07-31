@@ -211,6 +211,8 @@ def build_caption_boundary_source(
     *,
     pause_marker_ms: int = 80,
     forbidden_after_indices: set[int] | None = None,
+    boundary_index_offset: int = 0,
+    include_terminal_boundary: bool = False,
 ) -> tuple[str, dict[str, int]]:
     """Serialize the immutable transcript once and expose only selectable boundaries."""
     if not tokens:
@@ -220,10 +222,12 @@ def build_caption_boundary_source(
     boundary_map: dict[str, int] = {}
     for index, token in enumerate(tokens):
         parts.append(str(token.get("text") or ""))
-        if index + 1 >= len(tokens) or index in forbidden:
+        is_terminal = index + 1 >= len(tokens)
+        if (is_terminal and not include_terminal_boundary) or index in forbidden:
             continue
-        boundary_id = f"B{index + 1}"
-        boundary_map[boundary_id] = index
+        global_index = boundary_index_offset + index
+        boundary_id = f"B{global_index + 1}"
+        boundary_map[boundary_id] = global_index
         pause_ms = _pause_after_ms(tokens, index)
         prosody = tokens[index].get("prosody_after") or {}
         strength = str(prosody.get("prosody_strength") or "")

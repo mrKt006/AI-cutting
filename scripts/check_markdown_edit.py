@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 import sys
 import tempfile
 from pathlib import Path
@@ -1470,6 +1471,65 @@ def check_ten_minute_caption_only_uses_one_full_text_call() -> None:
     assert all(len(row["display_text"]) <= 11 for row in result["captions"]), result
 
 
+def check_oversized_transcript_chunks_at_global_boundaries() -> None:
+    tokens = _tokens(["字"] * 80)
+    style = _analysis_style()
+    layout = build_layout_capacity(style, 1920, 1080)
+
+    def answer_chunk(*_args, **kwargs):
+        source = str(kwargs.get("source_text") or "")
+        owned = source.split("本块负责正文：", 1)[1].split(
+            "\n只读后文", 1
+        )[0]
+        ids = re.findall(r"<(B\d+)(?:\||>)", owned)
+        selected = ids[5::6]
+        required = re.search(r"必须把 (B\d+) 作为本块最后", source)
+        if required and (not selected or selected[-1] != required.group(1)):
+            selected.append(required.group(1))
+        raw = json.dumps({"caption_ends": selected}, ensure_ascii=False)
+        return raw, _trace("Flash · 字幕断句（长文块）", raw)
+
+    with (
+        patch(
+            "llm_analysis.CAPTION_SINGLE_REQUEST_MAX_CHARS",
+            100,
+        ),
+        patch(
+            "llm_analysis.CAPTION_CHUNK_TARGET_CHARS",
+            320,
+        ),
+        patch(
+            "llm_analysis.call_markdown_model",
+            side_effect=answer_chunk,
+        ) as mocked,
+        patch(
+            "llm_analysis._lexical_protected_breaks",
+            return_value=(set(), "test"),
+        ),
+    ):
+        result = plan_verified_captions(
+            tokens,
+            base_url="https://example.invalid/v1",
+            api_key="test-key",
+            fast_model="deepseek-v4-flash",
+            timeout=1,
+            layout=layout,
+            style=style,
+            width=1920,
+            height=1080,
+        )
+    assert result["status"] == "ok", result
+    assert result["validation"]["caption_chunk_count"] > 1, result
+    assert mocked.call_count == result["validation"]["caption_chunk_count"], result
+    covered_ids = [
+        token_id
+        for caption in result["captions"]
+        for token_id in caption["token_ids"]
+    ]
+    assert covered_ids == [token["id"] for token in tokens], result
+    assert all(len(row["display_text"]) <= 11 for row in result["captions"]), result
+
+
 def check_caption_only_reflow_never_calls_semantic_model() -> None:
     tokens = _tokens(["你的", "工厂", "你的", "服务", "告诉", "AI"])
     style = _analysis_style()
@@ -1610,6 +1670,7 @@ def main() -> int:
     check_caption_v1_second_invalid_result_blocks()
     check_final_caption_plan_cache_is_reused()
     check_ten_minute_caption_only_uses_one_full_text_call()
+    check_oversized_transcript_chunks_at_global_boundaries()
     check_caption_only_reflow_never_calls_semantic_model()
     print("Anchored Markdown edit checks passed.")
     return 0
