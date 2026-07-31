@@ -5364,6 +5364,15 @@ def _runtime_status(settings: dict[str, Any] | None = None) -> dict[str, Any]:
         "video_encoder": encoder.name if encoder else "",
         "video_encoder_hardware": bool(encoder and encoder.hardware),
         "video_encoder_reason": encoder.reason if encoder else "",
+        "video_encoder_summary": (
+            "硬件编码已通过真实渲染自检。"
+            if encoder and encoder.hardware
+            else (
+                "硬件编码自检未通过，已安全回退 CPU；展开可查看具体原因。"
+                if encoder
+                else ""
+            )
+        ),
         "video_encoder_tests": encoder_self_test_results() if encoder else [],
         "volc_ready": volc_ready,
         "llm_ready": llm_ready,

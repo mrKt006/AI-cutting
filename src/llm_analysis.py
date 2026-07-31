@@ -1424,8 +1424,19 @@ def _finalize_caption_boundaries_v1(
         forbidden_after_indices=protected_breaks,
     )
     hard_width = float(layout_capacity.get("hard_width_px") or 0.0)
+    total_visible_characters = visible_caption_character_count(
+        "".join(str(token.get("text") or "") for token in caption_tokens)
+    )
+    minimum_caption_count = max(
+        1,
+        math.ceil(total_visible_characters / MAX_AUTO_CAPTION_CHARACTERS),
+    )
+    minimum_boundary_count = minimum_caption_count - 1
     caption_source = (
         f"协议：{protocol}\n"
+        f"全文共有 {total_visible_characters} 个可见字符；"
+        f"至少需要 {minimum_caption_count} 条字幕，"
+        f"因此 caption_ends 至少返回 {minimum_boundary_count} 个边界。\n"
         f"硬约束：每条最多 {MAX_AUTO_CAPTION_CHARACTERS} 个可见字符；"
         f"真实像素宽度不得超过 {hard_width:.1f}px。\n"
         "以下是已经清理的完整口播。文字不可改写；只选择已有 B 编号：\n"
@@ -1526,6 +1537,13 @@ def _finalize_caption_boundaries_v1(
                 for row in failures
             )
             raise ValueError(details)
+        selected_count = len(markup.get("selected_boundary_ids") or [])
+        if selected_count < minimum_boundary_count:
+            raise ValueError(
+                "caption_ends 数量不足："
+                f"全文至少需要 {minimum_boundary_count} 个边界，"
+                f"实际只返回 {selected_count} 个"
+            )
         result = _materialize_exact_markdown_captions(
             [int(value) for value in markup.get("caption_ends", [])],
             caption_tokens,
@@ -1576,8 +1594,17 @@ def _finalize_caption_boundaries_v1(
                 ]
             )
             terminal_id = f"B{end_i + 1}" if end_i + 1 < len(caption_tokens) else ""
+            owned_visible = visible_caption_character_count(
+                "".join(str(token.get("text") or "") for token in owned)
+            )
+            owned_minimum_captions = max(
+                1,
+                math.ceil(owned_visible / MAX_AUTO_CAPTION_CHARACTERS),
+            )
             chunk_source = (
                 f"协议：{protocol}；这是超长文稿的第 {chunk_index}/{len(chunk_ranges)} 块。\n"
+                f"本块共有 {owned_visible} 个可见字符，至少需要 "
+                f"{owned_minimum_captions} 条字幕。\n"
                 f"硬约束：每条最多 {MAX_AUTO_CAPTION_CHARACTERS} 个可见字符；"
                 f"真实像素宽度不得超过 {hard_width:.1f}px。\n"
                 f"只读前文（不得为它返回边界）：{before or '无'}\n"
@@ -1611,6 +1638,16 @@ def _finalize_caption_boundaries_v1(
                             f"{row.get('line_id') or '响应'}：{row.get('reason') or '格式错误'}"
                             for row in failures
                         )
+                    )
+                minimum_owned_boundaries = owned_minimum_captions - 1
+                selected_count = len(parsed.get("selected_boundary_ids") or [])
+                if terminal_id:
+                    minimum_owned_boundaries += 1
+                if selected_count < minimum_owned_boundaries:
+                    raise ValueError(
+                        "caption_ends 数量不足："
+                        f"本块至少需要 {minimum_owned_boundaries} 个边界，"
+                        f"实际只返回 {selected_count} 个"
                     )
                 local_ends = [
                     int(value) - start_i
@@ -1809,10 +1846,18 @@ def _finalize_caption_boundaries_v1(
                 try:
                     caption_markup, caption_result = parse_and_materialize(caption_raw)
                 except ValueError as retry_exc:
-                    raise ValueError(
+                    failure = ValueError(
                         "Flash 字幕断句完整重试后仍未通过硬约束："
                         + str(retry_exc)
-                    ) from retry_exc
+                    )
+                    failure.trace = {
+                        **caption_trace,
+                        "source_text": caption_source,
+                        "first_validation_error": first_error,
+                        "full_retry_count": retry_count,
+                        "caption_protocol": protocol,
+                    }
+                    raise failure from retry_exc
 
         _write_cache(
             cache_dir,
@@ -1849,6 +1894,9 @@ def _finalize_caption_boundaries_v1(
             "protocol": protocol,
             "caption_request_count": int(caption_trace.get("attempt_count") or 0),
             "caption_chunk_count": len(chunk_ranges),
+            "protocol_normalization": str(
+                caption_markup.get("protocol_normalization") or ""
+            ),
             "full_retry_count": retry_count,
             "first_validation_error": first_error,
             "final_plan_cache_hit": cache_hit,
@@ -3006,6 +3054,15 @@ def _analyze_anchored_markdown(
             "validation": {
                 "valid": False,
                 "errors": [str(exc)[:1000]],
+                "caption_request_count": int(
+                    failure_trace.get("attempt_count") or 0
+                ),
+                "full_retry_count": int(
+                    failure_trace.get("full_retry_count") or 0
+                ),
+                "first_validation_error": str(
+                    failure_trace.get("first_validation_error") or ""
+                ),
                 "caption_repair_diagnostics": dict(
                     failed_batch_repair.get("diagnostics") or {}
                 ),
@@ -3026,6 +3083,48 @@ def _analyze_anchored_markdown(
             + list(failed_batch_repair.get("decision_traces") or [])
             if include_debug
             else [],
+            "debug_request": (
+                {
+                    "protocol": "caption-boundaries-v1",
+                    "stages": [
+                        *(
+                            []
+                            if caption_only
+                            else [
+                                {
+                                    "order": 1,
+                                    "stage": "Pro · 语义编辑",
+                                    "model": reasoning_model or fast_model,
+                                    "thinking": "enabled",
+                                    "user_message": semantic_source,
+                                }
+                            ]
+                        ),
+                        *(
+                            [
+                                {
+                                    "order": 1 if caption_only else 2,
+                                    "stage": "Flash · 字幕断句（失败）",
+                                    "model": fast_model or reasoning_model,
+                                    "thinking": "disabled",
+                                    "system_prompt": str(
+                                        semantic_prompts.get("markdown_caption")
+                                        or CAPTION_MARKDOWN_PROMPT
+                                    ),
+                                    "prompt_version": MARKDOWN_CAPTION_PROMPT_VERSION,
+                                    "user_message": str(
+                                        failure_trace.get("source_text") or ""
+                                    ),
+                                }
+                            ]
+                            if failure_trace
+                            else []
+                        ),
+                    ],
+                }
+                if include_debug
+                else {}
+            ),
         }
 
 

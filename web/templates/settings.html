@@ -53,7 +53,7 @@
               <div class="runtime-item {{ 'ok' if env.video_encoder_hardware else 'warn' }}">
                 <span>视频编码</span>
                 <strong>{{ env.video_encoder or '等待检测' }}</strong>
-                <small>{{ '已启用硬件加速' if env.video_encoder_hardware else env.video_encoder_reason or '将使用 CPU 兼容模式' }}</small>
+                <small>{{ env.video_encoder_summary or '将使用 CPU 兼容模式' }}</small>
                 {% if env.video_encoder_tests %}
                 <details class="runtime-diagnostics">
                   <summary>查看编码器自检</summary>

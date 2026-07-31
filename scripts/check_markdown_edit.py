@@ -352,6 +352,16 @@ def check_boundary_id_protocol_is_immutable() -> None:
     assert any("时间顺序" in row["reason"] for row in unordered["line_failures"])
     no_break = parse_caption_boundary_ids('{"caption_ends":[]}', boundary_map)
     assert not no_break["line_failures"] and not no_break["caption_ends"], no_break
+    missing_brace = parse_caption_boundary_ids(
+        '{"caption_ends":["B3","B7"]',
+        boundary_map,
+    )
+    assert not missing_brace["line_failures"], missing_brace
+    assert missing_brace["caption_ends"] == [2, 6], missing_brace
+    assert (
+        missing_brace["protocol_normalization"]
+        == "missing_final_object_brace"
+    ), missing_brace
     protected_source, protected_map = build_caption_boundary_source(
         tokens,
         forbidden_after_indices={5, 6},
@@ -371,7 +381,7 @@ def check_boundary_id_protocol_is_immutable() -> None:
 
 
 def check_caption_prompt_is_context_first_without_syntax_deadlock() -> None:
-    assert MARKDOWN_CAPTION_PROMPT_VERSION.endswith("caption-boundaries-v1")
+    assert MARKDOWN_CAPTION_PROMPT_VERSION.endswith("caption-boundaries-v2")
     assert MARKDOWN_SEMANTIC_PROMPT_VERSION.endswith("semantic-v8")
     assert "独立口头填充词" in SEMANTIC_MARKDOWN_PROMPT
     assert "嗯，我同意" in SEMANTIC_MARKDOWN_PROMPT

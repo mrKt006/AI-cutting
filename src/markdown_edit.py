@@ -14,7 +14,7 @@ from caption_prompt_policy import CAPTION_DEPENDENCY_PRINCIPLES
 MARKDOWN_PROTOCOL_VERSION = "anchored-markdown-v2"
 MARKDOWN_SEMANTIC_PROMPT_VERSION = "2026-07-26-anchored-markdown-semantic-v8"
 MARKDOWN_TOKEN_BINDING_VERSION = "2026-07-24-token-binding-v2"
-MARKDOWN_CAPTION_PROMPT_VERSION = "2026-07-31-caption-boundaries-v1"
+MARKDOWN_CAPTION_PROMPT_VERSION = "2026-07-31-caption-boundaries-v2"
 SEMANTIC_PAUSE_MARKER_MS = 450
 SEMANTIC_LINE_SPLIT_PAUSE_MS = 1000
 SEMANTIC_LINE_CAPACITY_SLACK = 24
@@ -89,13 +89,20 @@ CAPTION_MARKDOWN_PROMPT = """你是中文口播视频的字幕断句导演。
 
 输入文字已经完成纠错和删词，是不可改写的事实源。文字之间的 <B编号> 是程序提供的合法字幕边界；pause 和 prosody 是真实声音证据。
 
-你的任务是通读完整口播，选择最终字幕边界。遵守以下规则：
-1. 每条字幕都要让观众当下自然理解，优先保留完整的表达单位。
-2. 停顿和韵律是重要证据，但不能凌驾于明显的语法和语义关系。
-3. 不要拆开否定结构、动词与必要宾语、修饰语与中心词、连续英文、数字单位或明确业务词。
-4. 有明显自然停顿时优先在该处断开；没有明显停顿但超过容量时，在最自然的语义边界断开。
-5. 每条字幕最多 11 个可见字符，并且不得超过输入给出的真实像素宽度。
-6. 只能选择输入中真实存在的 B 编号；不得改字、删字、补字、调序或创造编号。
+你的任务是为全文选择一份可直接执行的最终边界列表。先满足硬约束，再在合法位置中选择语义最自然的断法。
+
+硬约束：
+1. 从全文开头到第一个边界、任意两个相邻边界之间、最后一个边界到全文结尾，都各是一条字幕；每条字幕最多 11 个可见字符，并且不得超过输入给出的真实像素宽度。
+2. 输入会明确给出全文至少需要多少条字幕和多少个边界。你的返回数量不得少于这个下限；像素限制可能要求更多边界。宁可在次优但自然的位置多断一条，也绝不能留下任何超长字幕。
+3. 只能选择输入中真实存在的 B 编号；不得改字、删字、补字、调序或创造编号。
+4. 不要拆开否定结构、动词与必要宾语、修饰语与中心词、连续英文、数字单位或明确业务词。
+
+语义选择：
+5. 每条字幕都要让观众当下自然理解，优先保留完整的表达单位。
+6. 停顿和韵律是重要证据，但不能凌驾于明显的语法和语义关系。
+7. 有明显自然停顿时优先在该处断开；没有明显停顿但即将超过容量时，必须在此前最自然的语义边界断开。
+8. 输出前从全文结尾倒推检查一遍每两个相邻边界的文字长度；发现任意一条超过 11 字，就补充边界后重新检查，直到全文全部合格。
+9. 满足硬约束后，字幕通常保持 6–11 个可见字符。不要连续选择相邻 B 编号制造一两个字的碎字幕；只有该短语本身是自然独立表达，或无法与相邻内容合并时才允许短字幕。
 
 只返回一个 JSON 对象，不要代码块，不要解释：
 {"caption_ends":["B6","B12","B20"]}
@@ -260,16 +267,25 @@ def parse_caption_boundary_ids(
             "valid_line_count": 0,
             "raw_response": raw,
         }
+    normalization = ""
     try:
         payload = json.loads(value)
     except json.JSONDecodeError as exc:
-        failures.append(
-            {
-                "line_id": "",
-                "reason": f"必须返回 caption-boundaries-v1 JSON：{exc.msg}",
-            }
-        )
-        payload = {}
+        # A complete array with only the final object brace missing is fully
+        # deterministic to repair: no boundary is added, removed or reordered.
+        repaired = value + "}" if value.startswith("{") and value.endswith("]") else ""
+        try:
+            payload = json.loads(repaired) if repaired else {}
+            normalization = "missing_final_object_brace"
+        except json.JSONDecodeError:
+            payload = {}
+        if not normalization:
+            failures.append(
+                {
+                    "line_id": "",
+                    "reason": f"必须返回 caption-boundaries-v1 JSON：{exc.msg}",
+                }
+            )
     if not isinstance(payload, dict):
         failures.append({"line_id": "", "reason": "返回值必须是 JSON 对象"})
         payload = {}
@@ -319,6 +335,7 @@ def parse_caption_boundary_ids(
         "valid_line_count": len(selected),
         "raw_response": raw,
         "protocol": "caption-boundaries-v1",
+        "protocol_normalization": normalization,
     }
 
 
