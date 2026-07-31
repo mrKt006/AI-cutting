@@ -351,7 +351,7 @@ def check_boundary_id_protocol_is_immutable() -> None:
 
 
 def check_caption_prompt_is_context_first_without_syntax_deadlock() -> None:
-    assert MARKDOWN_CAPTION_PROMPT_VERSION.endswith("v14-dependency-direction")
+    assert MARKDOWN_CAPTION_PROMPT_VERSION.endswith("v15-output-canvas-font-bundle")
     assert MARKDOWN_SEMANTIC_PROMPT_VERSION.endswith("semantic-v8")
     assert "独立口头填充词" in SEMANTIC_MARKDOWN_PROMPT
     assert "嗯，我同意" in SEMANTIC_MARKDOWN_PROMPT

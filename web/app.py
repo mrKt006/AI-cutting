@@ -29,11 +29,17 @@ from fastapi.templating import Jinja2Templates
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 from cut_silence import Segment, cut_video  # noqa: E402
-from ffmpeg_utils import ffmpeg_filter_path, media_duration, probe_media, run as ffmpeg_run, video_size  # noqa: E402
+from ffmpeg_utils import (  # noqa: E402
+    media_duration,
+    probe_media,
+    run as ffmpeg_run,
+    video_rotation,
+    video_size,
+)
 from make_cover import make_cover  # noqa: E402
 from make_subtitle import SubtitleCue, TimingSegment  # noqa: E402
 from prosody import extract_prosody_boundaries  # noqa: E402
-from render_video import burn_subtitles  # noqa: E402
+from render_video import burn_subtitles, select_h264_encoder, subtitle_filter  # noqa: E402
 from safe_json import read_json_file, write_json_file  # noqa: E402
 from style_presets import (  # noqa: E402
     DEFAULT_STYLE_PRESETS,
@@ -107,7 +113,7 @@ STYLE_PRESETS_PATH = ROOT / "web" / "style_presets.local.json"
 PREVIEW_DIR = ROOT / "web" / "static" / "style_previews"
 LLM_CACHE_DIR = ROOT / "web" / ".cache" / "llm"
 TITLE_WRAP_CACHE: dict[str, dict[str, Any]] = {}
-WINDOWS_TOOL_DIRS = [
+RUNTIME_TOOL_DIRS = [
     *(
         [Path(os.environ["AI_CUTTING_FFMPEG_DIR"])]
         if os.environ.get("AI_CUTTING_FFMPEG_DIR")
@@ -118,6 +124,9 @@ WINDOWS_TOOL_DIRS = [
     *(Path(f"{drive}:/AppData/Roaming/SpleeterGUI") for drive in "CDEFG"),
     Path.home() / "AppData" / "Local" / "Microsoft" / "WinGet" / "Links",
     Path(os.environ.get("LOCALAPPDATA", "")) / "Microsoft" / "WinGet" / "Links",
+    Path("/opt/homebrew/bin"),
+    Path("/usr/local/bin"),
+    Path("/opt/local/bin"),
 ]
 SUPPORTED_VIDEO_SUFFIXES = {".mp4", ".mov", ".m4v", ".avi", ".mkv", ".webm"}
 MAX_VIDEOS_PER_JOB = 20
@@ -147,7 +156,7 @@ STAGES = {
 
 PIPELINE_STEPS = (
     ("validated", "检查素材"), ("asr", "语音识别"), ("alignment", "逐字稿对齐"),
-    ("analysis", "AI 语义分析"), ("edit_plan", "剪辑决策"), ("video_cut", "裁切视频"),
+    ("analysis", "AI 语义分析"), ("edit_plan", "剪辑决策"), ("video_cut", "构建剪辑时间轴"),
     ("title_layout", "标题布局"), ("subtitle_layout", "字幕布局"),
     ("subtitle_ready", "生成字幕"), ("video_rendered", "渲染成片"),
     ("cover_rendered", "生成封面"), ("completed", "完成质检"),
@@ -973,7 +982,7 @@ async def api_render_preview(request: Request) -> JSONResponse:
             (
                 f"scale={width}:{height}:force_original_aspect_ratio=increase,"
                 f"crop={width}:{height},"
-                f"subtitles='{ffmpeg_filter_path(ass_path)}'"
+                + subtitle_filter(ass_path)
             ),
             "-frames:v",
             "1",
@@ -990,7 +999,7 @@ async def api_render_preview(request: Request) -> JSONResponse:
             "-i",
             f"color=c=0xf0fdfa:s={width}x{height}:r=1",
             "-vf",
-            f"subtitles='{ffmpeg_filter_path(ass_path)}'",
+            subtitle_filter(ass_path),
             "-frames:v",
             "1",
             "-q:v",
@@ -2317,6 +2326,7 @@ def _run_job(job_id: str) -> None:
                 raise RuntimeError(f"{item['title']} 处理失败: {item['error']}")
             analysis_path = job_dir / "work" / item["id"] / "transcript_analysis.json"
             asr_path = job_dir / "work" / item["id"] / "volcengine_response.json"
+            render_path = job_dir / "work" / item["id"] / "render_diagnostics.json"
             try:
                 completed_analysis = read_json_file(analysis_path) if analysis_path.exists() else {}
             except RuntimeError:
@@ -2325,6 +2335,10 @@ def _run_job(job_id: str) -> None:
                 completed_asr = read_json_file(asr_path) if asr_path.exists() else {}
             except RuntimeError:
                 completed_asr = {}
+            try:
+                completed_render = read_json_file(render_path) if render_path.exists() else {}
+            except RuntimeError:
+                completed_render = {}
             item["semantic_quality_status"] = str(
                 completed_analysis.get("semantic_quality_status")
                 or (completed_analysis.get("quality_gate") or {}).get("status")
@@ -2339,6 +2353,7 @@ def _run_job(job_id: str) -> None:
             item["uncertain_operation_count"] = int(completed_analysis.get("uncertain_operation_count") or 0)
             item["asr_provider"] = str(completed_asr.get("_provider") or "legacy_subtitle")
             item["asr_fallback_reason"] = str(completed_asr.get("_fallback_reason") or "")
+            item["render_diagnostics"] = completed_render
             item_outputs = {}
             for path in Path(item["output_dir"]).glob("*"):
                 if path.is_file():
@@ -2414,6 +2429,12 @@ def _inspect_uploaded_video(path: Path, display_name: str) -> dict[str, Any]:
         data = probe_media(path)
         duration = float((data.get("format") or {}).get("duration") or 0.0)
     except Exception as exc:
+        detail = str(exc).strip()
+        if any(marker in detail.lower() for marker in ("ffprobe", "required tool")):
+            raise HTTPException(
+                status_code=503,
+                detail=f"无法读取视频信息：FFprobe 不可用或版本不兼容。{detail[:300]}",
+            ) from exc
         raise HTTPException(status_code=400, detail=f"{display_name} 不是可读取的视频文件或文件已损坏") from exc
     video_stream = next(
         (stream for stream in data.get("streams", []) if isinstance(stream, dict) and stream.get("codec_type") == "video"),
@@ -2426,10 +2447,20 @@ def _inspect_uploaded_video(path: Path, display_name: str) -> dict[str, Any]:
             status_code=400,
             detail=f"{display_name} 时长 {duration / 60:.1f} 分钟，超过单条 {MAX_VIDEO_DURATION_SECONDS / 60:.0f} 分钟限制",
         )
+    width = int(video_stream.get("width") or 0)
+    height = int(video_stream.get("height") or 0)
+    rotation = video_rotation(video_stream)
+    if abs(rotation) % 180 == 90:
+        width, height = height, width
     return {
         "duration": round(duration, 3),
-        "width": int(video_stream.get("width") or 0),
-        "height": int(video_stream.get("height") or 0),
+        "width": width,
+        "height": height,
+        "rotation": rotation,
+        "codec": str(video_stream.get("codec_name") or ""),
+        "pixel_format": str(video_stream.get("pix_fmt") or ""),
+        "frame_rate": str(video_stream.get("avg_frame_rate") or video_stream.get("r_frame_rate") or ""),
+        "color_transfer": str(video_stream.get("color_transfer") or ""),
         "bytes": path.stat().st_size,
     }
 
@@ -4727,10 +4758,154 @@ def _output_file_groups(job_id: str) -> dict[str, Any]:
             continue
         parts = item["name"].split("/", 1)
         item_id = parts[0] if len(parts) > 1 else "其他"
-        group = groups.setdefault(item_id, {"id": item_id, "primary": [], "technical": []})
+        group = groups.setdefault(
+            item_id,
+            {
+                "id": item_id,
+                "primary": [],
+                "technical": [],
+                "ai_edits": _ai_edit_summary(job_id, item_id),
+            },
+        )
         target = group["primary"] if Path(item["name"]).suffix.lower() in {".mp4", ".jpg"} else group["technical"]
         target.append(item)
     return {"batch": batch, "items": list(groups.values())}
+
+
+def _ai_edit_summary(job_id: str, item_id: str) -> dict[str, Any]:
+    work_dir = JOBS_DIR / job_id / "work" / (_safe_path_segment(item_id) or "001")
+    analysis_path = work_dir / "transcript_analysis.json"
+    if not analysis_path.is_file():
+        return {
+            "available": False,
+            "correction_count": 0,
+            "deletion_count": 0,
+            "pause_count": 0,
+            "pause_removed_seconds": 0.0,
+            "items": [],
+        }
+    try:
+        analysis = read_json_file(analysis_path)
+    except RuntimeError:
+        return {
+            "available": False,
+            "correction_count": 0,
+            "deletion_count": 0,
+            "pause_count": 0,
+            "pause_removed_seconds": 0.0,
+            "items": [],
+        }
+
+    token_by_id: dict[str, dict[str, Any]] = {}
+    transcript_path = work_dir / "aligned_transcript_segments.json"
+    if transcript_path.is_file():
+        try:
+            transcript = read_json_file(transcript_path)
+        except RuntimeError:
+            transcript = []
+        for segment in transcript if isinstance(transcript, list) else []:
+            if not isinstance(segment, dict):
+                continue
+            for token in segment.get("tokens") or []:
+                if isinstance(token, dict) and token.get("id"):
+                    token_by_id[str(token["id"])] = token
+
+    rows: list[dict[str, Any]] = []
+    corrections = [
+        item for item in analysis.get("corrections", []) if isinstance(item, dict)
+    ]
+    deletions = [
+        item
+        for item in analysis.get("applied_delete_ranges", [])
+        if isinstance(item, dict)
+    ]
+    for correction in corrections:
+        token_ids = [str(value) for value in correction.get("token_ids") or []]
+        tokens = [token_by_id[token_id] for token_id in token_ids if token_id in token_by_id]
+        start = min((float(token.get("start", 0.0)) for token in tokens), default=0.0)
+        end = max((float(token.get("end", start)) for token in tokens), default=start)
+        rows.append(
+            {
+                "kind": "correction",
+                "label": "纠错",
+                "start": start,
+                "end": end,
+                "time_label": _compact_time(start),
+                "before": str(correction.get("source_text") or ""),
+                "after": str(correction.get("replacement") or ""),
+                "reason": "根据完整口播上下文修正语音识别文字",
+                "audio_url": _review_audio_url(job_id, item_id, start, end),
+            }
+        )
+    for deletion in deletions:
+        start = float(deletion.get("core_start", deletion.get("start", 0.0)) or 0.0)
+        end = float(deletion.get("core_end", deletion.get("end", start)) or start)
+        rows.append(
+            {
+                "kind": "deletion",
+                "label": "删除",
+                "start": start,
+                "end": end,
+                "time_label": _compact_time(start),
+                "before": str(deletion.get("source_text") or ""),
+                "after": "",
+                "reason": _human_deletion_reason(str(deletion.get("type") or "")),
+                "duration": round(max(0.0, end - start), 2),
+                "audio_url": _review_audio_url(job_id, item_id, start, end),
+            }
+        )
+    rows.sort(key=lambda item: (float(item["start"]), item["kind"]))
+
+    pauses = [
+        item
+        for item in analysis.get("compiled_pause_segments", [])
+        if isinstance(item, dict)
+    ]
+    pause_removed = sum(
+        max(
+            0.0,
+            (
+                float(item.get("source_gap_ms") or 0.0)
+                - float(item.get("preserved_gap_ms") or 0.0)
+            )
+            / 1000.0,
+        )
+        for item in pauses
+    )
+    return {
+        "available": True,
+        "correction_count": len(corrections),
+        "deletion_count": len(deletions),
+        "pause_count": len(pauses),
+        "pause_removed_seconds": round(pause_removed, 1),
+        "items": rows,
+    }
+
+
+def _review_audio_url(job_id: str, item_id: str, start: float, end: float) -> str:
+    clip_start = max(0.0, start - 1.2)
+    clip_end = max(clip_start + 0.4, end + 1.2)
+    return (
+        f"/api/ai-lab/audio-clip?job_id={quote(job_id)}&item={quote(item_id)}"
+        f"&start={clip_start:.3f}&end={clip_end:.3f}"
+    )
+
+
+def _compact_time(seconds: float) -> str:
+    value = max(0, int(seconds))
+    return f"{value // 60:02d}:{value % 60:02d}"
+
+
+def _human_deletion_reason(kind: str) -> str:
+    labels = {
+        "stutter": "删除口吃和重复起音",
+        "false_start": "删除说错后重新开始的前半句",
+        "exact_repeat": "删除完全重复的表达，保留完整版本",
+        "semantic_repeat": "删除含义重复的表达，保留信息更完整的版本",
+        "filler": "删除不影响句意的无意义语气词",
+        "redundant": "删除不增加信息的重复表达",
+    }
+    return labels.get(kind, "AI 判断为口误、卡壳或重复表达")
 
 
 def _output_files(job_id: str) -> list[dict[str, str]]:
@@ -4824,7 +4999,7 @@ def _save_settings(settings: dict[str, Any]) -> None:
 def _known_tool_dirs() -> list[Path]:
     seen: set[str] = set()
     dirs: list[Path] = []
-    for directory in WINDOWS_TOOL_DIRS:
+    for directory in RUNTIME_TOOL_DIRS:
         if not str(directory):
             continue
         try:
@@ -4845,6 +5020,12 @@ def _ensure_runtime_tool_path() -> None:
     extras = [str(directory) for directory in _known_tool_dirs() if str(directory).lower() not in current_parts]
     if extras:
         os.environ["PATH"] = os.pathsep.join(extras + [current])
+
+
+# Upload validation can run before anyone opens the settings page. Resolve
+# common/bundled FFmpeg locations during service startup so a broken PATH shim
+# cannot make a healthy video look corrupt.
+_ensure_runtime_tool_path()
 
 
 def _augment_tool_path(env: dict[str, str]) -> dict[str, str]:
@@ -4883,6 +5064,11 @@ def _runtime_status(settings: dict[str, Any] | None = None) -> dict[str, Any]:
     _ensure_runtime_tool_path()
     ffmpeg_path, ffmpeg_error = _probe_runtime_tool("ffmpeg")
     ffprobe_path, ffprobe_error = _probe_runtime_tool("ffprobe")
+    encoder = (
+        select_h264_encoder()
+        if ffmpeg_path and ffprobe_path and not ffmpeg_error and not ffprobe_error
+        else None
+    )
     volc_ready = bool(
         os.environ.get("VOLC_API_KEY")
         or settings.get("volc_api_key")
@@ -4900,6 +5086,9 @@ def _runtime_status(settings: dict[str, Any] | None = None) -> dict[str, Any]:
         "ffmpeg_path": ffmpeg_path or "",
         "ffprobe_path": ffprobe_path or "",
         "ffmpeg_error": ffmpeg_error or ffprobe_error,
+        "video_encoder": encoder.name if encoder else "",
+        "video_encoder_hardware": bool(encoder and encoder.hardware),
+        "video_encoder_reason": encoder.reason if encoder else "",
         "volc_ready": volc_ready,
         "llm_ready": llm_ready,
     }

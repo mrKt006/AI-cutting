@@ -8,6 +8,7 @@ from copy import deepcopy
 from pathlib import Path
 
 from ffmpeg_utils import media_duration, run
+from font_assets import load_pillow_font, resolved_font_path
 from style_presets import DEFAULT_STYLE_PRESETS, hex_to_rgba
 
 
@@ -191,6 +192,9 @@ def _draw_text_with_opacity(image, position, text: str, *, font, fill, opacity: 
 def _find_font(size: int, family: str = "", bold: bool = True):
     from PIL import ImageFont
 
+    bundled = resolved_font_path(family)
+    if bundled is not None:
+        return load_pillow_font(bundled, size, bold=bold)
     family = family.lower()
     candidates = [
         r"C:\Windows\Fonts\msyhbd.ttc" if bold else r"C:\Windows\Fonts\msyh.ttc",

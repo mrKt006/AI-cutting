@@ -125,7 +125,7 @@ def main() -> int:
             print(first.stderr)
             return first.returncode
         artifacts = [
-            checkpoints / "artifacts" / "cut_no_subtitles.mp4",
+            work / "cut_no_subtitles.mp4",
             output / "恢复测试.mp4",
             output / "恢复测试-封面.jpg",
         ]

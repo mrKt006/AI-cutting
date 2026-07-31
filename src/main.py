@@ -12,10 +12,10 @@ import traceback
 from datetime import datetime
 from pathlib import Path
 
-from cut_silence import Segment, build_keep_segments, cut_video, detect_silences
+from cut_silence import Segment, build_keep_segments, detect_silences
 from asr_provider import DEFAULT_RESOURCE_ID, recheck_audio_span, transcribe_audio
 from disfluency import detect_repeated_utterances
-from ffmpeg_utils import media_duration, require_tool, video_size
+from ffmpeg_utils import media_duration, require_tool
 from make_cover import make_cover
 from llm_analysis import PROMPT_VERSION, analyze_transcript, apply_high_confidence_corrections
 from prosody import extract_prosody_boundaries
@@ -30,7 +30,7 @@ from markdown_edit import (
 )
 from semantic_compiler import compile_semantic_edits
 from make_subtitle import TimingSegment, make_cues_from_segmented_timings, write_ass, write_srt
-from render_video import burn_subtitles
+from render_video import output_video_size, render_edited_video
 from safe_json import write_json_file
 from style_presets import get_style_preset
 from subtitle_layout import build_layout_capacity, flatten_segment_tokens, segment_tokens, tokens_from_text, wrap_title_text
@@ -148,11 +148,15 @@ def main() -> int:
         _stage_checkpoint(args, "validated")
 
         with tempfile.TemporaryDirectory(prefix="ai-cutting-") as tmp:
-            temporary_cut = Path(tmp) / "cut.mp4"
-            persistent_cut = artifact_dir / "cut_no_subtitles.mp4" if artifact_dir else None
-            working_video = persistent_cut if persistent_cut and _valid_video_artifact(persistent_cut) else temporary_cut
+            persistent_cut = (
+                Path(args.editor_work_dir) / "cut_no_subtitles.mp4"
+                if args.editor_work_dir
+                else artifact_dir / "cut_no_subtitles.mp4"
+                if artifact_dir
+                else None
+            )
             original_duration = media_duration(video)
-            source_width, source_height = video_size(video)
+            width, height = output_video_size(video, args.output_profile)
             asr_checkpoint = _load_checkpoint(checkpoint_dir, "asr")
             if asr_checkpoint:
                 raw_segments = _timing_segments_from_data(asr_checkpoint.get("segments"))
@@ -216,8 +220,8 @@ def main() -> int:
                     aligned_segments,
                     args,
                     subtitle_style,
-                    source_width,
-                    source_height,
+                    width,
+                    height,
                     source_video=video,
                     temporary_dir=Path(tmp),
                 )
@@ -240,7 +244,6 @@ def main() -> int:
             if edit_checkpoint and not edit_checkpoint_valid:
                 _invalidate_edit_plan_dependents(checkpoint_dir, artifact_dir)
                 edit_checkpoint = {}
-                working_video = temporary_cut
             cached_keep_segments = _segments_from_data(edit_checkpoint.get("keep_segments"))
             if edit_checkpoint and cached_keep_segments:
                 keep_segments = cached_keep_segments
@@ -300,16 +303,8 @@ def main() -> int:
                     },
                 )
             _stage_checkpoint(args, "edit_plan")
-            if not _valid_video_artifact(working_video):
-                cut_video(video, temporary_cut, keep_segments)
-                if persistent_cut:
-                    _replace_artifact(temporary_cut, persistent_cut)
-                    working_video = persistent_cut
-                else:
-                    working_video = temporary_cut
+            output_duration = sum(segment.duration for segment in keep_segments)
             _stage_checkpoint(args, "video_cut")
-            output_duration = media_duration(working_video)
-            width, height = video_size(working_video)
             _save_checkpoint(
                 checkpoint_dir,
                 "media",
@@ -380,9 +375,6 @@ def main() -> int:
             if args.editor_work_dir:
                 editor_work_dir = Path(args.editor_work_dir)
                 editor_work_dir.mkdir(parents=True, exist_ok=True)
-                editor_cut = editor_work_dir / "cut_no_subtitles.mp4"
-                if working_video.resolve() != editor_cut.resolve():
-                    _replace_artifact(working_video, editor_cut)
                 _write_timing_segments(external_segments, editor_work_dir / "volcengine_segments.json")
                 (editor_work_dir / "volcengine_response.json").write_text(
                     json.dumps(raw_asr, ensure_ascii=False, indent=2), encoding="utf-8"
@@ -501,21 +493,33 @@ def main() -> int:
             disfluency_findings = detect_repeated_utterances(external_segments) if args.detect_disfluency and args.export_report else []
 
             final_video = output_dir / f"{output_basename}.mp4"
-            if force_output_refresh or not _valid_video_artifact(final_video):
+            needs_clean_source = bool(persistent_cut and not _valid_video_artifact(persistent_cut))
+            if force_output_refresh or not _valid_video_artifact(final_video) or needs_clean_source:
                 temporary_final = Path(tmp) / "final.mp4"
-                burn_subtitles(
-                    working_video,
+                temporary_clean = Path(tmp) / "cut_no_subtitles.mp4" if persistent_cut else None
+                render_diagnostics = render_edited_video(
+                    video,
                     subtitle_ass,
                     temporary_final,
+                    keep_segments,
                     profile=args.output_profile,
+                    clean_output=temporary_clean,
                 )
                 _replace_artifact(temporary_final, final_video)
+                if temporary_clean is not None and persistent_cut is not None:
+                    _replace_artifact(temporary_clean, persistent_cut)
+                if args.editor_work_dir:
+                    (Path(args.editor_work_dir) / "render_diagnostics.json").write_text(
+                        json.dumps(render_diagnostics, ensure_ascii=False, indent=2),
+                        encoding="utf-8",
+                    )
             final_duration = media_duration(final_video)
             _stage_checkpoint(args, "video_rendered")
             cover_path = output_dir / f"{output_basename}-\u5c01\u9762.jpg"
             if force_output_refresh or not _valid_image_artifact(cover_path):
                 temporary_cover = Path(tmp) / "cover.jpg"
-                make_cover(working_video, cover_title_text, temporary_cover, style=cover_title_style)
+                cover_source = persistent_cut if _valid_video_artifact(persistent_cut) else video
+                make_cover(cover_source, cover_title_text, temporary_cover, style=cover_title_style)
                 _replace_artifact(temporary_cover, cover_path)
             _stage_checkpoint(args, "cover_rendered")
 

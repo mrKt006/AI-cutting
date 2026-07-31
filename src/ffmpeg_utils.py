@@ -8,15 +8,17 @@ from safe_json import loads_json
 
 
 def run(cmd: list[str]) -> subprocess.CompletedProcess[str]:
+    tool = Path(str(cmd[0])).name or str(cmd[0])
     try:
         return subprocess.run(cmd, text=True, encoding="utf-8", errors="replace", capture_output=True, check=True)
+    except OSError as exc:
+        raise RuntimeError(f"{tool} 无法启动：{exc}") from exc
     except subprocess.CalledProcessError as exc:
         stderr_lines = [line.strip() for line in str(exc.stderr or "").splitlines() if line.strip()]
         stdout_lines = [line.strip() for line in str(exc.stdout or "").splitlines() if line.strip()]
         diagnostic = "\n".join((stderr_lines or stdout_lines)[-12:])
         if len(diagnostic) > 4000:
             diagnostic = diagnostic[-4000:]
-        tool = Path(str(cmd[0])).name or str(cmd[0])
         message = f"{tool} 执行失败（退出码 {exc.returncode}）"
         if diagnostic:
             message += ":\n" + diagnostic
@@ -38,10 +40,10 @@ def probe_media(path: Path) -> dict:
             "error",
             "-print_format",
             "json",
-            "-show_entries",
-            "stream=codec_type,width,height,avg_frame_rate,r_frame_rate",
-            "-show_entries",
-            "format=duration",
+            # This form works with both current FFprobe releases and older
+            # Windows bundles that reject `stream_side_data=rotation`.
+            "-show_streams",
+            "-show_format",
             str(path),
         ]
     )
@@ -57,8 +59,30 @@ def video_size(path: Path) -> tuple[int, int]:
     data = probe_media(path)
     for stream in data.get("streams", []):
         if stream.get("codec_type") == "video":
-            return int(stream["width"]), int(stream["height"])
+            width, height = int(stream["width"]), int(stream["height"])
+            if abs(video_rotation(stream)) % 180 == 90:
+                return height, width
+            return width, height
     raise RuntimeError(f"No video stream found in {path}")
+
+
+def video_rotation(stream: dict) -> int:
+    """Return display rotation from ffprobe side data, normalized to degrees."""
+
+    candidates = [
+        stream.get("rotation"),
+        *[
+            item.get("rotation")
+            for item in stream.get("side_data_list", [])
+            if isinstance(item, dict)
+        ],
+    ]
+    for candidate in candidates:
+        try:
+            return int(round(float(candidate)))
+        except (TypeError, ValueError):
+            continue
+    return 0
 
 
 def video_frame_rate(path: Path) -> float:

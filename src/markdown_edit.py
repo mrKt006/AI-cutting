@@ -14,7 +14,7 @@ from caption_prompt_policy import CAPTION_DEPENDENCY_PRINCIPLES
 MARKDOWN_PROTOCOL_VERSION = "anchored-markdown-v2"
 MARKDOWN_SEMANTIC_PROMPT_VERSION = "2026-07-26-anchored-markdown-semantic-v8"
 MARKDOWN_TOKEN_BINDING_VERSION = "2026-07-24-token-binding-v2"
-MARKDOWN_CAPTION_PROMPT_VERSION = "2026-07-26-boundary-id-caption-v14-dependency-direction"
+MARKDOWN_CAPTION_PROMPT_VERSION = "2026-07-30-boundary-id-caption-v15-output-canvas-font-bundle"
 SEMANTIC_PAUSE_MARKER_MS = 450
 SEMANTIC_LINE_SPLIT_PAUSE_MS = 1000
 SEMANTIC_LINE_CAPACITY_SLACK = 24

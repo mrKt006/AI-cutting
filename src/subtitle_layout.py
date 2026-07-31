@@ -7,6 +7,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any, Iterable
 
+from font_assets import load_pillow_font, resolved_font_family, resolved_font_path
 
 MAX_AUTO_CAPTION_CHARACTERS = 11
 
@@ -124,7 +125,7 @@ def build_layout_capacity(style: dict[str, Any], width: int, height: int) -> dic
         "reference_unit_px": round(glyph_width, 2),
         "width": int(width),
         "height": int(height),
-        "font_family": str(style.get("font_family") or "Microsoft YaHei"),
+        "font_family": resolved_font_family(style.get("font_family")),
         "resolved_font_path": context.font_path,
         "font_fallback": context.font_fallback,
         "font_size": int(context.font_size),
@@ -503,6 +504,9 @@ def _windows_font_records() -> tuple[tuple[str, str], ...]:
 
 @lru_cache(maxsize=128)
 def _resolve_font_path(family: str, bold: bool, italic: bool) -> tuple[str, bool]:
+    bundled = resolved_font_path(family)
+    if bundled is not None:
+        return str(bundled), False
     target = _font_name_key(family or "Microsoft YaHei")
     ranked: list[tuple[int, str]] = []
     for display_name, path in _windows_font_records():
@@ -543,6 +547,6 @@ def _find_font(size: int, family: str, bold: bool, italic: bool = False):
 
     path, fallback = _resolve_font_path(family, bold, italic)
     if path:
-        return ImageFont.truetype(path, size=size), path, fallback
+        return load_pillow_font(path, size, bold=bold), path, fallback
     font = ImageFont.load_default(size=size)
     return font, "Pillow default", True

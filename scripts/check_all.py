@@ -59,6 +59,8 @@ def main() -> int:
         ("ASR inline hotwords", [py, "scripts/check_asr_hotwords.py"]),
         ("Pause checkpoints", [py, "scripts/check_pause_checkpoints.py"]),
         ("Pipeline resume", [py, "scripts/check_pipeline_resume.py"]),
+        ("Bundled font consistency", [py, "scripts/check_bundled_fonts.py"]),
+        ("FFprobe compatibility", [py, "scripts/check_ffprobe_compat.py"]),
         ("Render profile compatibility", [py, "scripts/check_render_profiles.py"]),
         ("Subtitle timing offset", [py, "scripts/check_subtitle_timing.py"]),
         ("Prosody boundaries", [py, "scripts/check_prosody.py"]),
@@ -67,6 +69,7 @@ def main() -> int:
         ("Training export", [py, "scripts/check_training_export.py"]),
         ("Anchored Markdown edit compiler", [py, "scripts/check_markdown_edit.py"]),
         ("Web error boundaries", [py, "scripts/check_web_error_boundaries.py"]),
+        ("Home upload drag-and-drop", [py, "scripts/check_home_upload_js.py"]),
         ("Edit page JS", [py, "scripts/check_edit_page_js.py"]),
         ("AI lab JS", [py, "scripts/check_ai_lab_js.py"]),
         (

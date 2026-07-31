@@ -224,6 +224,13 @@
     let titlePreviewTimer = 0;
     let previewObjectUrl = "";
     let activePreviewIndex = 0;
+    const supportedVideoFilePattern = /\.(mp4|mov|m4v|avi|mkv|webm)$/i;
+
+    function isSupportedVideoFile(file) {
+      if (!file) return false;
+      return String(file.type || "").startsWith("video/")
+        || supportedVideoFilePattern.test(String(file.name || ""));
+    }
 
     function fileStem(name) {
       return (name || "")
@@ -308,7 +315,7 @@
         }
         return;
       }
-      const invalid = Array.from(files).filter((file) => !file.type.startsWith("video/") && !/\.(mp4|mov|m4v|avi|mkv|webm)$/i.test(file.name));
+      const invalid = Array.from(files).filter((file) => !isSupportedVideoFile(file));
       if (invalid.length) {
         if (uploadFeedback) {
           uploadFeedback.textContent = `不支持：${invalid.map((file) => file.name).join("、")}`;
@@ -484,12 +491,29 @@
     dropBox?.addEventListener("drop", (event) => {
       const files = event.dataTransfer?.files;
       if (!files?.length || !fileInput) return;
-      const transfer = new DataTransfer();
-      Array.from(files).forEach((file) => {
-        if (file.type.startsWith("video/")) transfer.items.add(file);
-      });
-      fileInput.files = transfer.files;
+      const droppedFiles = Array.from(files);
+      const supportedFiles = droppedFiles.filter((file) => isSupportedVideoFile(file));
+      const rejectedFiles = droppedFiles.filter((file) => !isSupportedVideoFile(file));
+      if (!supportedFiles.length) {
+        syncFiles(files);
+        return;
+      }
+      try {
+        const transfer = new DataTransfer();
+        supportedFiles.forEach((file) => transfer.items.add(file));
+        fileInput.files = transfer.files;
+      } catch (_) {
+        if (uploadFeedback) {
+          uploadFeedback.textContent = "当前浏览器无法接管拖入文件，请点击上传区重新选择。";
+          uploadFeedback.className = "upload-feedback error";
+        }
+        return;
+      }
       syncFiles(fileInput.files);
+      if (rejectedFiles.length && uploadFeedback) {
+        uploadFeedback.textContent = `已添加 ${supportedFiles.length} 个视频；已跳过不支持的文件：${rejectedFiles.map((file) => file.name).join("、")}`;
+        uploadFeedback.className = "upload-feedback warning";
+      }
     });
 
     form?.addEventListener("submit", (event) => {
