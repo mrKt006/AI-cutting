@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -11,22 +12,38 @@ import traceback
 from datetime import datetime
 from pathlib import Path
 
-from cut_silence import Segment, build_keep_segments, cut_video, detect_silences
-from ai_layout import layout_tokens_with_ai
+from cut_silence import Segment, build_keep_segments, detect_silences
+from asr_provider import DEFAULT_RESOURCE_ID, recheck_audio_span, transcribe_audio
 from disfluency import detect_repeated_utterances
-from ffmpeg_utils import media_duration, require_tool, video_size
+from ffmpeg_utils import media_duration, require_tool
 from make_cover import make_cover
-from llm_analysis import analyze_transcript, apply_high_confidence_corrections
+from llm_analysis import PROMPT_VERSION, analyze_transcript, apply_high_confidence_corrections
+from prosody import extract_prosody_boundaries
+from caption_planner import (
+    CAPTION_SEQUENCE_REPAIR_VERSION,
+)
+from markdown_edit import (
+    MARKDOWN_CAPTION_PROMPT_VERSION,
+    MARKDOWN_PROTOCOL_VERSION,
+    MARKDOWN_SEMANTIC_PROMPT_VERSION,
+    MARKDOWN_TOKEN_BINDING_VERSION,
+)
+from semantic_compiler import compile_semantic_edits
 from make_subtitle import TimingSegment, make_cues_from_segmented_timings, write_ass, write_srt
-from render_video import burn_subtitles
+from render_video import output_video_size, render_edited_video
+from safe_json import write_json_file
 from style_presets import get_style_preset
-from subtitle_layout import flatten_segment_tokens, tokens_from_text, wrap_title_text
+from subtitle_layout import build_layout_capacity, flatten_segment_tokens, segment_tokens, tokens_from_text, wrap_title_text
 from text_utils import read_text, strip_keyword_marks
 from transcript_alignment import align_transcript_tokens
-from volc_asr import convert_utterances, extract_wav, query_until_done, submit_audio
+from volc_asr import extract_wav
 
 
 LLM_CACHE_DIR = Path(__file__).resolve().parents[1] / "web" / ".cache" / "llm"
+EDIT_PLAN_VERSION = 4
+RETAINED_DEAD_AIR_THRESHOLD_SECONDS = 0.35
+RETAINED_DEAD_AIR_TARGET_SECONDS = 0.16
+RETAINED_DEAD_AIR_EDGE_GUARD_SECONDS = 0.08
 
 
 def parse_args() -> argparse.Namespace:
@@ -41,19 +58,49 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--noise", default="-30dB", help="silence threshold, e.g. -30dB")
     parser.add_argument("--min-silence", type=float, default=0.45, help="minimum silence duration in seconds")
     parser.add_argument("--padding", type=float, default=0.12, help="seconds kept around cut points")
-    parser.add_argument("--subtitle-delay", type=float, default=0.0, help="delay subtitles by N seconds")
+    parser.add_argument(
+        "--retained-pause-target",
+        type=float,
+        default=RETAINED_DEAD_AIR_TARGET_SECONDS,
+        help="final duration retained for long pauses between spoken tokens",
+    )
+    parser.add_argument(
+        "--subtitle-delay",
+        type=float,
+        default=-0.12,
+        help="subtitle time offset in seconds; negative values show captions earlier",
+    )
     parser.add_argument("--style-preset", default=None, help="subtitle/title style preset id")
     parser.add_argument("--style-presets-file", default=None, help="style preset JSON path")
     parser.add_argument("--subtitle-source", choices=["volcengine"], default="volcengine", help="subtitle text source")
     parser.add_argument("--volc-appid", default=None, help="Volcengine APP ID, or env VOLC_APP_ID")
     parser.add_argument("--volc-token", default=None, help="Volcengine Access Token, or env VOLC_ACCESS_TOKEN")
+    parser.add_argument("--volc-api-key", default=None, help="Doubao Voice API Key, or env VOLC_API_KEY")
     parser.add_argument("--volc-words-per-line", type=int, default=15, help="Volc subtitle words_per_line parameter")
     parser.add_argument("--volc-max-lines", type=int, default=1, help="Volc subtitle max_lines parameter")
     parser.add_argument("--volc-timeout", type=float, default=600.0, help="max seconds to wait for Volcengine ASR")
+    parser.add_argument(
+        "--volc-asr-mode",
+        choices=("bigmodel_standard", "bigmodel_flash", "legacy_subtitle"),
+        default="bigmodel_standard",
+    )
+    parser.add_argument("--volc-resource-id", default=DEFAULT_RESOURCE_ID)
+    parser.add_argument("--volc-boosting-table-id", default="")
+    parser.add_argument("--volc-boosting-table-name", default="")
     parser.add_argument("--llm-enabled", action="store_true", help="analyze transcript with an OpenAI-compatible model")
     parser.add_argument("--llm-base-url", default=None, help="OpenAI-compatible API base URL")
     parser.add_argument("--llm-model", default=None, help="OpenAI-compatible model name")
-    parser.add_argument("--llm-timeout", type=float, default=60.0, help="LLM request timeout")
+    parser.add_argument("--llm-fast-model", default=None, help="fast semantic candidate/review model")
+    parser.add_argument("--llm-reasoning-model", default=None, help="reasoning model for disputed semantic operations")
+    parser.add_argument(
+        "--llm-protocol",
+        choices=("anchored-markdown-v2",),
+        default="anchored-markdown-v2",
+        help="current AI-facing edit protocol; legacy protocols are read-only",
+    )
+    parser.add_argument("--business-terms", default="", help="newline-separated protected business terms")
+    parser.add_argument("--llm-timeout", type=float, default=120.0, help="LLM request timeout")
+    parser.add_argument("--output-profile", choices=("platform", "master", "legacy"), default="platform")
     parser.add_argument("--auto-edit-mode", choices=["conservative", "standard", "aggressive"], default="standard", help="automatic AI editing strength")
     parser.add_argument("--export-subtitles", action="store_true", help="keep subtitle.ass and subtitle.srt in output")
     parser.add_argument("--export-asr-json", action="store_true", help="keep Volcengine segment JSON in output")
@@ -101,10 +148,8 @@ def main() -> int:
         _stage_checkpoint(args, "validated")
 
         with tempfile.TemporaryDirectory(prefix="ai-cutting-") as tmp:
-            temporary_cut = Path(tmp) / "cut.mp4"
-            persistent_cut = artifact_dir / "cut_no_subtitles.mp4" if artifact_dir else None
-            working_video = persistent_cut if persistent_cut and _valid_video_artifact(persistent_cut) else temporary_cut
             original_duration = media_duration(video)
+            width, height = output_video_size(video, args.output_profile)
             asr_checkpoint = _load_checkpoint(checkpoint_dir, "asr")
             if asr_checkpoint:
                 raw_segments = _timing_segments_from_data(asr_checkpoint.get("segments"))
@@ -115,9 +160,19 @@ def main() -> int:
                     tmp_dir=Path(tmp),
                     appid=args.volc_appid,
                     token=args.volc_token,
+                    api_key=args.volc_api_key,
                     words_per_line=args.volc_words_per_line,
                     max_lines=args.volc_max_lines,
                     timeout=args.volc_timeout,
+                    asr_mode=args.volc_asr_mode,
+                    resource_id=args.volc_resource_id,
+                    boosting_table_id=args.volc_boosting_table_id,
+                    boosting_table_name=args.volc_boosting_table_name,
+                    business_terms=[
+                        line.strip()
+                        for line in str(args.business_terms or "").splitlines()
+                        if line.strip()
+                    ],
                 )
                 _save_checkpoint(checkpoint_dir, "asr", {"segments": _timing_segments_data(raw_segments), "response": raw_asr})
             _stage_checkpoint(args, "asr")
@@ -136,12 +191,52 @@ def main() -> int:
             _stage_checkpoint(args, "alignment")
 
             analysis = _load_checkpoint(checkpoint_dir, "analysis")
+            if args.llm_fast_model:
+                expected_analysis_prompt = (
+                    f"{MARKDOWN_SEMANTIC_PROMPT_VERSION}+"
+                    f"{MARKDOWN_CAPTION_PROMPT_VERSION}+"
+                    f"{CAPTION_SEQUENCE_REPAIR_VERSION}+"
+                    f"{MARKDOWN_TOKEN_BINDING_VERSION}"
+                )
+            else:
+                expected_analysis_prompt = PROMPT_VERSION
+            analysis_stale = bool(
+                args.llm_enabled
+                and analysis
+                and analysis.get("prompt_version") != expected_analysis_prompt
+            )
+            if analysis_stale:
+                analysis = {}
+                _invalidate_analysis_dependents(checkpoint_dir, artifact_dir)
             if not analysis:
-                analysis = _run_transcript_analysis(aligned_segments, args)
+                analysis = _run_transcript_analysis(
+                    aligned_segments,
+                    args,
+                    subtitle_style,
+                    width,
+                    height,
+                    source_video=video,
+                    temporary_dir=Path(tmp),
+                )
                 _save_checkpoint(checkpoint_dir, "analysis", analysis)
             analysis["transcript_alignment_status"] = transcript_alignment.get("status")
             _stage_checkpoint(args, "analysis")
+            edit_plan_signature = _edit_plan_signature(
+                aligned_segments,
+                analysis,
+                args,
+                original_duration,
+            )
             edit_checkpoint = _load_checkpoint(checkpoint_dir, "edit_plan")
+            edit_checkpoint_valid = bool(
+                edit_checkpoint
+                and int(edit_checkpoint.get("version") or 0) == EDIT_PLAN_VERSION
+                and str(edit_checkpoint.get("signature") or "") == edit_plan_signature
+            )
+            force_output_refresh = not edit_checkpoint_valid
+            if edit_checkpoint and not edit_checkpoint_valid:
+                _invalidate_edit_plan_dependents(checkpoint_dir, artifact_dir)
+                edit_checkpoint = {}
             cached_keep_segments = _segments_from_data(edit_checkpoint.get("keep_segments"))
             if edit_checkpoint and cached_keep_segments:
                 keep_segments = cached_keep_segments
@@ -149,39 +244,60 @@ def main() -> int:
                 removed_token_ids = {str(item) for item in edit_checkpoint.get("removed_token_ids", [])}
                 analysis["applied_delete_ranges"] = edit_checkpoint.get("applied_delete_ranges", [])
                 analysis["skipped_delete_ranges"] = edit_checkpoint.get("skipped_delete_ranges", [])
+                analysis["compiled_pause_segments"] = edit_checkpoint.get("compiled_pause_segments", [])
             else:
                 ai_removed, removed_token_ids = _ai_removal_segments(aligned_segments, analysis, args.auto_edit_mode)
                 if args.no_cut:
                     removed_segments = []
                     keep_segments = [Segment(0.0, original_duration)]
+                    analysis["compiled_pause_segments"] = []
                 else:
-                    silences = detect_silences(video, args.noise, args.min_silence)
-                    _, silence_removed = build_keep_segments(original_duration, silences, args.padding)
+                    retained_pause_target = max(
+                        0.10,
+                        min(0.20, float(args.retained_pause_target)),
+                    )
+                    token_gap_removed, compiled_pause_segments = _retained_dead_air_segments(
+                        aligned_segments,
+                        removed_token_ids,
+                        duration=original_duration,
+                        target=retained_pause_target,
+                        edge_guard=retained_pause_target / 2.0,
+                    )
+                    analysis["compiled_pause_segments"] = compiled_pause_segments
+                    silences = detect_silences(
+                        video,
+                        args.noise,
+                        max(args.min_silence, RETAINED_DEAD_AIR_THRESHOLD_SECONDS),
+                    )
+                    _, silence_removed = build_keep_segments(
+                        original_duration,
+                        silences,
+                        retained_pause_target / 2.0,
+                    )
                     silence_removed = _protect_speech_from_silence(silence_removed, aligned_segments, removed_token_ids)
-                    removed_segments = _merge_removed_segments([*silence_removed, *ai_removed], original_duration)
+                    removed_segments = _merge_removed_segments(
+                        [*silence_removed, *token_gap_removed, *ai_removed],
+                        original_duration,
+                    )
                     keep_segments = _keep_from_removed(original_duration, removed_segments)
                 _save_checkpoint(
                     checkpoint_dir,
                     "edit_plan",
                     {
+                        "version": EDIT_PLAN_VERSION,
+                        "signature": edit_plan_signature,
                         "keep_segments": [_segment_dict(item) for item in keep_segments],
                         "removed_segments": [_segment_dict(item) for item in removed_segments],
                         "removed_token_ids": sorted(removed_token_ids),
                         "applied_delete_ranges": analysis.get("applied_delete_ranges", []),
                         "skipped_delete_ranges": analysis.get("skipped_delete_ranges", []),
+                        "compiled_delete_segments": analysis.get("compiled_delete_segments", []),
+                        "compiled_pause_segments": analysis.get("compiled_pause_segments", []),
                     },
                 )
             _stage_checkpoint(args, "edit_plan")
-            if not _valid_video_artifact(working_video):
-                cut_video(video, temporary_cut, keep_segments)
-                if persistent_cut:
-                    _replace_artifact(temporary_cut, persistent_cut)
-                    working_video = persistent_cut
-                else:
-                    working_video = temporary_cut
+            output_duration = sum(segment.duration for segment in keep_segments)
             _stage_checkpoint(args, "video_cut")
-            output_duration = media_duration(working_video)
-            width, height = video_size(working_video)
             _save_checkpoint(
                 checkpoint_dir,
                 "media",
@@ -247,12 +363,11 @@ def main() -> int:
                     {"segments": _timing_segments_data(external_segments), "layout_decision": analysis.get("layout_decision", {})},
                 )
             _stage_checkpoint(args, "subtitle_layout")
+            quality_gate = _build_automatic_quality_gate(analysis, external_segments)
+            analysis["quality_gate"] = quality_gate
             if args.editor_work_dir:
                 editor_work_dir = Path(args.editor_work_dir)
                 editor_work_dir.mkdir(parents=True, exist_ok=True)
-                editor_cut = editor_work_dir / "cut_no_subtitles.mp4"
-                if working_video.resolve() != editor_cut.resolve():
-                    _replace_artifact(working_video, editor_cut)
                 _write_timing_segments(external_segments, editor_work_dir / "volcengine_segments.json")
                 (editor_work_dir / "volcengine_response.json").write_text(
                     json.dumps(raw_asr, ensure_ascii=False, indent=2), encoding="utf-8"
@@ -263,7 +378,62 @@ def main() -> int:
                 (editor_work_dir / "ai_decisions.json").write_text(
                     json.dumps(
                         {
-                            "version": 1,
+                            "version": 3,
+                            "caption_protocol": analysis.get(
+                                "caption_protocol",
+                                "caption-boundaries-v1",
+                            ),
+                            "caption_prompt_version": analysis.get(
+                                "prompt_version",
+                                "",
+                            ),
+                            "caption_boundary_ids": [
+                                f"B{int(row.get('after_i')) + 1}"
+                                for row in analysis.get("semantic_breaks", [])
+                                if isinstance(row, dict)
+                                and row.get("after_i") is not None
+                            ],
+                            "caption_validation": analysis.get(
+                                "validation",
+                                {},
+                            ),
+                            "caption_cache_hit": bool(
+                                (analysis.get("validation") or {}).get(
+                                    "final_plan_cache_hit"
+                                )
+                            ),
+                            "caption_request_count": int(
+                                (analysis.get("validation") or {}).get(
+                                    "caption_request_count"
+                                )
+                                or 0
+                            ),
+                            "caption_full_retry_count": int(
+                                (analysis.get("validation") or {}).get(
+                                    "full_retry_count"
+                                )
+                                or 0
+                            ),
+                            "semantic_edit": analysis.get("semantic_decisions", {}),
+                            "correction": analysis.get("corrections", []),
+                            "deletion_candidates": analysis.get("deletion_candidates", analysis.get("delete_ranges", [])),
+                            "verified_deletions": analysis.get("applied_delete_ranges", []),
+                            "semantic_spans": {
+                                "sentences": analysis.get("final_sentences", []),
+                                "protected": analysis.get("forbidden_breaks", []),
+                            },
+                            "layout": analysis.get("layout_decision", {}),
+                            "validation": analysis.get("validation", {}),
+                            "fallbacks": [
+                                chunk
+                                for chunk in analysis.get("layout_decision", {}).get("chunks", [])
+                                if chunk.get("status") not in {"ai", "validated_local"}
+                            ],
+                            "quality_gate": quality_gate,
+                            "semantic_quality_status": analysis.get("semantic_quality_status", quality_gate.get("status")),
+                            "uncertain_operation_count": int(analysis.get("uncertain_operation_count", 0)),
+                            "asr_provider": raw_asr.get("_provider", "legacy_subtitle"),
+                            "asr_fallback_reason": raw_asr.get("_fallback_reason", ""),
                             "transcript_analysis": analysis.get("decision_traces", []),
                             "subtitle_layout": analysis.get("layout_decision", {}),
                             "content_title_analysis": content_title_analysis.get("decision_traces", []),
@@ -304,7 +474,8 @@ def main() -> int:
                 (editor_work_dir / "auto_edit_plan.json").write_text(
                     json.dumps(
                         {
-                            "version": 1,
+                            "version": EDIT_PLAN_VERSION,
+                            "signature": edit_plan_signature,
                             "auto_edit_mode": args.auto_edit_mode,
                             "original_duration": round(original_duration, 3),
                             "output_duration": round(output_duration, 3),
@@ -312,12 +483,16 @@ def main() -> int:
                             "removed_segments": [_segment_dict(segment) for segment in removed_segments],
                             "ai_delete_ranges": analysis.get("applied_delete_ranges", []),
                             "skipped_ai_delete_ranges": analysis.get("skipped_delete_ranges", []),
+                            "compiled_delete_segments": analysis.get("compiled_delete_segments", []),
+                            "compiled_pause_segments": analysis.get("compiled_pause_segments", []),
                         },
                         ensure_ascii=False,
                         indent=2,
                     ),
                     encoding="utf-8",
                 )
+            if args.llm_enabled and not quality_gate["passed"]:
+                raise RuntimeError("自动质量门未通过：" + "；".join(quality_gate["blocking_reasons"][:6]))
             if args.export_asr_json:
                 _write_timing_segments(external_segments, output_dir / "volcengine_segments.json")
             cues = make_cues_from_segmented_timings(external_segments, subtitle_duration, delay=args.subtitle_delay)
@@ -346,16 +521,34 @@ def main() -> int:
             disfluency_findings = detect_repeated_utterances(external_segments) if args.detect_disfluency and args.export_report else []
 
             final_video = output_dir / f"{output_basename}.mp4"
-            if not _valid_video_artifact(final_video):
+            if force_output_refresh or not _valid_video_artifact(final_video):
                 temporary_final = Path(tmp) / "final.mp4"
-                burn_subtitles(working_video, subtitle_ass, temporary_final)
+                render_diagnostics = render_edited_video(
+                    video,
+                    subtitle_ass,
+                    temporary_final,
+                    keep_segments,
+                    profile=args.output_profile,
+                    clean_output=None,
+                )
                 _replace_artifact(temporary_final, final_video)
+                if args.editor_work_dir:
+                    (Path(args.editor_work_dir) / "render_diagnostics.json").write_text(
+                        json.dumps(render_diagnostics, ensure_ascii=False, indent=2),
+                        encoding="utf-8",
+                    )
             final_duration = media_duration(final_video)
             _stage_checkpoint(args, "video_rendered")
             cover_path = output_dir / f"{output_basename}-\u5c01\u9762.jpg"
-            if not _valid_image_artifact(cover_path):
+            if force_output_refresh or not _valid_image_artifact(cover_path):
                 temporary_cover = Path(tmp) / "cover.jpg"
-                make_cover(working_video, cover_title_text, temporary_cover, style=cover_title_style)
+                make_cover(
+                    video,
+                    cover_title_text,
+                    temporary_cover,
+                    style=cover_title_style,
+                    keep_segments=keep_segments,
+                )
                 _replace_artifact(temporary_cover, cover_path)
             _stage_checkpoint(args, "cover_rendered")
 
@@ -390,6 +583,7 @@ def main() -> int:
                 "noise": args.noise,
                 "min_silence": args.min_silence,
                 "padding": args.padding,
+                "retained_pause_target": args.retained_pause_target,
                 "subtitle_delay": args.subtitle_delay,
                 "subtitle_source": "volcengine",
                 "output_basename": output_basename,
@@ -408,6 +602,7 @@ def main() -> int:
                 "llm_enabled": bool(args.llm_enabled),
                 "llm_status": analysis.get("status"),
                 "auto_edit_mode": args.auto_edit_mode,
+                "output_profile": args.output_profile,
             },
             "disfluency": {
                 "repeat_candidates": disfluency_findings,
@@ -465,9 +660,7 @@ def _save_checkpoint(checkpoint_dir: Path | None, name: str, payload: object) ->
     if not path:
         return
     path.parent.mkdir(parents=True, exist_ok=True)
-    temp = path.with_suffix(".tmp.json")
-    temp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
-    temp.replace(path)
+    write_json_file(path, payload)
 
 
 def _load_checkpoint(checkpoint_dir: Path | None, name: str) -> dict:
@@ -479,6 +672,106 @@ def _load_checkpoint(checkpoint_dir: Path | None, name: str) -> dict:
     except (OSError, json.JSONDecodeError):
         return {}
     return payload if isinstance(payload, dict) else {}
+
+
+def _invalidate_analysis_dependents(checkpoint_dir: Path | None, artifact_dir: Path | None) -> None:
+    if checkpoint_dir:
+        for name in (
+            "edit_plan",
+            "titles",
+            "subtitle_layout",
+            "stage_analysis",
+            "stage_edit_plan",
+            "stage_video_cut",
+            "stage_title_layout",
+            "stage_subtitle_layout",
+            "stage_subtitle_ready",
+            "stage_video_rendered",
+            "stage_cover_rendered",
+            "stage_completed",
+            "state",
+        ):
+            path = _checkpoint_path(checkpoint_dir, name)
+            if path:
+                path.unlink(missing_ok=True)
+    if artifact_dir:
+        for name in ("cut_no_subtitles.mp4", "subtitle.ass"):
+            (artifact_dir / name).unlink(missing_ok=True)
+
+
+def _invalidate_edit_plan_dependents(checkpoint_dir: Path | None, artifact_dir: Path | None) -> None:
+    if checkpoint_dir:
+        for name in (
+            "edit_plan",
+            "media",
+            "subtitle_layout",
+            "stage_edit_plan",
+            "stage_video_cut",
+            "stage_title_layout",
+            "stage_subtitle_layout",
+            "stage_subtitle_ready",
+            "stage_video_rendered",
+            "stage_cover_rendered",
+            "stage_completed",
+            "state",
+        ):
+            path = _checkpoint_path(checkpoint_dir, name)
+            if path:
+                path.unlink(missing_ok=True)
+    if artifact_dir:
+        for name in ("cut_no_subtitles.mp4", "subtitle.ass"):
+            (artifact_dir / name).unlink(missing_ok=True)
+
+
+def _edit_plan_signature(
+    segments: list[TimingSegment],
+    analysis: dict,
+    args: argparse.Namespace,
+    duration: float,
+) -> str:
+    tokens = flatten_segment_tokens(segments)
+    payload = {
+        "version": EDIT_PLAN_VERSION,
+        "duration": round(float(duration), 3),
+        "tokens": [
+            [
+                str(token.get("id") or ""),
+                str(token.get("text") or ""),
+                round(float(token.get("start") or 0.0), 3),
+                round(float(token.get("end") or 0.0), 3),
+            ]
+            for token in tokens
+        ],
+        "delete_ranges": [
+            {
+                "token_ids": [str(token_id) for token_id in row.get("token_ids", [])],
+                "type": str(row.get("type") or ""),
+                "source_text": str(row.get("source_text") or ""),
+            }
+            for row in analysis.get("delete_ranges", [])
+            if isinstance(row, dict)
+        ],
+        "settings": {
+            "auto_edit_mode": str(getattr(args, "auto_edit_mode", "standard")),
+            "no_cut": bool(getattr(args, "no_cut", False)),
+            "noise": str(getattr(args, "noise", "")),
+            "min_silence": round(float(getattr(args, "min_silence", 0.0)), 3),
+            "padding": round(float(getattr(args, "padding", 0.0)), 3),
+            "retained_pause_target": round(
+                float(
+                    getattr(
+                        args,
+                        "retained_pause_target",
+                        RETAINED_DEAD_AIR_TARGET_SECONDS,
+                    )
+                ),
+                3,
+            ),
+            "retained_dead_air_threshold": RETAINED_DEAD_AIR_THRESHOLD_SECONDS,
+        },
+    }
+    encoded = json.dumps(payload, ensure_ascii=True, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
 
 
 def _require_file(path: Path, label: str) -> None:
@@ -514,13 +807,13 @@ def _resolve_optional_text(value: str | None) -> str:
 
 
 def _analyze_title(title: str, args: argparse.Namespace, prefix: str) -> dict:
-    lines = [line.strip() for line in title.replace("\r", "").split("\n") if line.strip()]
-    tokens = [
-        token
-        for line_index, line in enumerate(lines or [title], start=1)
-        for token in tokens_from_text(line, 0.0, 1.0, prefix=f"{prefix}-{line_index}")
-    ]
-    return _run_transcript_analysis([TimingSegment(0.0, 1.0, title, tuple(tokens))], args)
+    return {
+        "status": "local",
+        "reason": "titles_use_local_wrap",
+        "prompt_version": PROMPT_VERSION,
+        "final_sentences": [],
+        "decision_traces": [],
+    }
 
 
 def _segment_dict(segment: Segment) -> dict[str, float]:
@@ -645,10 +938,19 @@ def _ai_removal_segments(
     segments: list[TimingSegment], analysis: dict, mode: str
 ) -> tuple[list[Segment], set[str]]:
     tokens = flatten_segment_tokens(segments)
+    compiled_runs, removed_ids = compile_semantic_edits(tokens, analysis, mode)
+    return [
+        Segment(float(item["start"]), float(item["end"]))
+        for item in compiled_runs
+    ], removed_ids
+
+    # Legacy implementation kept temporarily for historical test comparison.
+    # It is unreachable; stage-two cleanup removes it after compatibility tests
+    # have been reduced to read-only fixtures.
     token_index = {str(token.get("id")): index for index, token in enumerate(tokens)}
     policies = {
         "conservative": ({"stutter", "false_start", "exact_repeat"}, 0.9),
-        "standard": ({"stutter", "false_start", "exact_repeat", "semantic_repeat", "filler"}, 0.82),
+        "standard": ({"stutter", "false_start", "exact_repeat", "semantic_repeat", "filler", "redundant"}, 0.82),
         "aggressive": ({"stutter", "false_start", "exact_repeat", "semantic_repeat", "filler", "redundant"}, 0.72),
     }
     allowed_types, threshold = policies.get(mode, policies["standard"])
@@ -656,20 +958,77 @@ def _ai_removal_segments(
         "stutter": threshold,
         "false_start": max(threshold, 0.86),
         "exact_repeat": max(threshold, 0.88),
-        "semantic_repeat": 0.94 if mode == "standard" else threshold,
+        "semantic_repeat": 0.96 if mode == "standard" else threshold,
         "filler": max(threshold, 0.9),
-        "redundant": max(threshold, 0.9),
+        "redundant": 0.95 if mode == "standard" else max(threshold, 0.9),
     }
-    protected_ids = _protected_delete_token_ids(tokens, analysis)
     removed_ids: set[str] = set()
-    removed: list[Segment] = []
     applied: list[dict] = []
     skipped: list[dict] = []
+    ai_direct_execution = (
+        str(analysis.get("pipeline_version") or "") == MARKDOWN_PROTOCOL_VERSION
+    )
     for operation in analysis.get("delete_ranges", []):
         kind = str(operation.get("type") or "redundant")
-        confidence = float(operation.get("confidence", 0))
-        ids = [str(item) for item in operation.get("token_ids", []) if str(item) in token_index]
-        if kind not in allowed_types or confidence < type_thresholds.get(kind, threshold) or not ids:
+        raw_ids = [str(item) for item in operation.get("token_ids", [])]
+        ids = [item for item in raw_ids if item in token_index]
+        if ai_direct_execution:
+            source_indices = operation.get("source_indices") or []
+            identity_error = ""
+            try:
+                if not isinstance(source_indices, list) or len(source_indices) != 2:
+                    identity_error = "missing_source_indices"
+                else:
+                    source_start, source_end = int(source_indices[0]), int(source_indices[1])
+                    if source_start < 0 or source_end < source_start or source_end >= len(tokens):
+                        identity_error = "invalid_source_indices"
+                    else:
+                        expected_ids = [
+                            str(tokens[index].get("id") or "")
+                            for index in range(source_start, source_end + 1)
+                        ]
+                        expected_text = "".join(
+                            str(tokens[index].get("text") or "")
+                            for index in range(source_start, source_end + 1)
+                        )
+                        if raw_ids != expected_ids:
+                            identity_error = "token_ids_do_not_match_source_indices"
+                        elif str(operation.get("source_text") or "") != expected_text:
+                            identity_error = "source_text_does_not_match_source_indices"
+            except (TypeError, ValueError):
+                identity_error = "invalid_source_identity"
+            if not raw_ids or len(ids) != len(raw_ids):
+                identity_error = identity_error or "invalid_token_reference"
+            if identity_error:
+                skipped.append(
+                    {
+                        **operation,
+                        "skip_reason": "token_identity_mismatch",
+                        "identity_error": identity_error,
+                    }
+                )
+                continue
+        confidence = (
+            None
+            if ai_direct_execution
+            else float(operation.get("confidence", 0))
+        )
+        independent_review = operation.get("independent_review") or {}
+        semantic_compiled = str(analysis.get("pipeline_version") or "").startswith("semantic-edit-v1")
+        if str(analysis.get("pipeline_version") or "").startswith("multistage-v") and not (
+            independent_review.get("approved") is True
+            and float(independent_review.get("confidence", 0)) >= 0.90
+        ):
+            skipped.append({**operation, "skip_reason": "independent_review_failed"})
+            continue
+        if not ai_direct_execution and (
+            kind not in allowed_types
+            or (
+                not semantic_compiled
+                and float(confidence or 0) < type_thresholds.get(kind, threshold)
+            )
+            or not ids
+        ):
             skipped.append({**operation, "skip_reason": "policy_or_confidence"})
             continue
         indices = sorted({token_index[token_id] for token_id in ids})
@@ -677,24 +1036,14 @@ def _ai_removal_segments(
             skipped.append({**operation, "skip_reason": "non_contiguous_tokens"})
             continue
         run_ids = [str(tokens[index].get("id")) for index in indices]
-        if set(run_ids) & protected_ids:
-            skipped.append({**operation, "skip_reason": "protected_content"})
-            continue
         if set(run_ids) & removed_ids:
             skipped.append({**operation, "skip_reason": "overlapping_delete"})
             continue
-        evidence = _delete_evidence(kind, indices, tokens, mode)
-        if not evidence["accepted"]:
-            skipped.append({**operation, "skip_reason": evidence["reason"]})
-            continue
-        if len(removed_ids) + len(run_ids) > max(1, int(len(tokens) * 0.4)):
-            skipped.append({**operation, "skip_reason": "deletion_budget_exceeded"})
-            continue
+        evidence = {"accepted": True, "reason": "ai_semantic_decision"}
         first = tokens[indices[0]]
         last = tokens[indices[-1]]
-        start = max(0.0, float(first.get("start", 0)) - 0.025)
-        end = max(start + 0.04, float(last.get("end", start)) + 0.025)
-        removed.append(Segment(start, end))
+        start = max(0.0, float(first.get("start", 0)))
+        end = max(start + 0.04, float(last.get("end", start)))
         removed_ids.update(run_ids)
         applied.append(
             {
@@ -703,61 +1052,148 @@ def _ai_removal_segments(
                 "start": round(start, 3),
                 "end": round(end, 3),
                 "validation": evidence["reason"],
+                "verification": {
+                    "status": "executed" if ai_direct_execution else "verified",
+                    "method": (
+                        "ai_decision_plus_deterministic_compiler"
+                        if ai_direct_execution
+                        else (
+                            "semantic_edit_compiler"
+                            if semantic_compiled
+                            else (
+                                "single_holistic_model_plus_structural_validation"
+                                if str(analysis.get("pipeline_version") or "").startswith("holistic-")
+                                else "independent_model_review_plus_deterministic_evidence"
+                            )
+                        )
+                    ),
+                    "candidate_confidence": confidence,
+                    "review_confidence": (
+                        None
+                        if ai_direct_execution
+                        else float(independent_review.get("confidence", confidence or 0))
+                    ),
+                },
             }
         )
+    removed, compiled_runs = _compile_ai_removal_runs(tokens, removed_ids, mode)
+    for item in applied:
+        item_ids = set(str(token_id) for token_id in item.get("token_ids", []))
+        compiled = next(
+            (
+                run
+                for run in compiled_runs
+                if item_ids and item_ids.issubset(set(run.get("token_ids", [])))
+            ),
+            None,
+        )
+        if compiled:
+            item["compiled_segment_id"] = compiled["id"]
+            item["cut_start"] = compiled["start"]
+            item["cut_end"] = compiled["end"]
+            item["absorbed_pause_before_ms"] = compiled["absorbed_pause_before_ms"]
+            item["absorbed_pause_after_ms"] = compiled["absorbed_pause_after_ms"]
     analysis["auto_edit_mode"] = mode
     analysis["applied_delete_ranges"] = applied
     analysis["skipped_delete_ranges"] = skipped
+    analysis["compiled_delete_segments"] = compiled_runs
     return removed, removed_ids
 
 
-def _protected_delete_token_ids(tokens: list[dict], analysis: dict) -> set[str]:
-    protected = {
-        str(token_id)
-        for span in analysis.get("protected_spans", [])
-        if float(span.get("confidence", 0)) >= 0.8
-        for token_id in span.get("token_ids", [])
+def _compile_ai_removal_runs(
+    tokens: list[dict],
+    removed_ids: set[str],
+    mode: str,
+) -> tuple[list[Segment], list[dict]]:
+    """Compile token deletions into clean audiovisual splice ranges.
+
+    Adjacent deleted tokens form one run even when ASR found silence between them.
+    Most of the silence attached to the rejected take is absorbed, while a small
+    guard is kept beside retained speech to avoid clipping phonemes.
+    """
+    removed_indices = [
+        index
+        for index, token in enumerate(tokens)
+        if str(token.get("id") or "") in removed_ids
+    ]
+    if not removed_indices:
+        return [], []
+
+    guard_by_mode = {
+        "conservative": 0.075,
+        "standard": 0.050,
+        "aggressive": 0.035,
     }
-    for token in tokens:
-        text = str(token.get("text") or "")
-        if re.search(r"\d", text) or re.fullmatch(r"[A-Za-z][A-Za-z0-9._+-]*", text):
-            protected.add(str(token.get("id") or ""))
-    return protected
+    speech_guard = guard_by_mode.get(mode, guard_by_mode["standard"])
+    index_runs: list[tuple[int, int]] = []
+    run_start = removed_indices[0]
+    run_end = run_start
+    for index in removed_indices[1:]:
+        if index == run_end + 1:
+            run_end = index
+            continue
+        index_runs.append((run_start, run_end))
+        run_start = run_end = index
+    index_runs.append((run_start, run_end))
 
+    removed: list[Segment] = []
+    compiled: list[dict] = []
+    for number, (start_i, end_i) in enumerate(index_runs, start=1):
+        first = tokens[start_i]
+        last = tokens[end_i]
+        core_start = max(0.0, float(first.get("start") or 0.0))
+        core_end = max(core_start + 0.04, float(last.get("end") or core_start))
 
-def _delete_evidence(kind: str, indices: list[int], tokens: list[dict], mode: str) -> dict[str, object]:
-    deleted = "".join(str(tokens[index].get("text") or "") for index in indices).strip()
-    right_tokens = tokens[indices[-1] + 1 : indices[-1] + 1 + max(6, len(indices) + 2)]
-    right = "".join(str(token.get("text") or "") for token in right_tokens).strip()
-    if not deleted or not right and kind not in {"filler", "redundant"}:
-        return {"accepted": False, "reason": "missing_adjacent_evidence"}
-    if kind == "stutter":
-        repeated = right.startswith(deleted) or right.startswith(deleted[-1])
-        return {"accepted": repeated, "reason": "adjacent_stutter_match" if repeated else "stutter_not_repeated"}
-    if kind == "exact_repeat":
-        repeated = right.startswith(deleted)
-        return {"accepted": repeated, "reason": "adjacent_exact_repeat" if repeated else "exact_repeat_not_found"}
-    if kind == "false_start":
-        shared = _common_prefix_length(deleted, right)
-        accepted = shared >= min(2, len(deleted))
-        return {"accepted": accepted, "reason": "adjacent_restart_match" if accepted else "restart_prefix_not_found"}
-    if kind == "filler":
-        accepted = deleted in {"嗯", "啊", "呃", "额", "那个", "这个", "就是"}
-        return {"accepted": accepted, "reason": "known_filler" if accepted else "unknown_filler"}
-    if kind == "semantic_repeat":
-        return {"accepted": mode in {"standard", "aggressive"}, "reason": "high_confidence_semantic_repeat"}
-    if kind == "redundant":
-        return {"accepted": mode == "aggressive", "reason": "aggressive_redundancy" if mode == "aggressive" else "redundancy_requires_aggressive"}
-    return {"accepted": False, "reason": "unsupported_delete_type"}
+        previous = tokens[start_i - 1] if start_i > 0 else None
+        following = tokens[end_i + 1] if end_i + 1 < len(tokens) else None
+        if previous is not None:
+            previous_end = max(0.0, float(previous.get("end") or core_start))
+            gap_before = max(0.0, core_start - previous_end)
+            cut_start = previous_end + min(speech_guard, gap_before / 2.0)
+        else:
+            gap_before = 0.0
+            cut_start = max(0.0, core_start - 0.025)
+        if following is not None:
+            following_start = max(core_end, float(following.get("start") or core_end))
+            gap_after = max(0.0, following_start - core_end)
+            cut_end = following_start - min(speech_guard, gap_after / 2.0)
+        else:
+            gap_after = 0.0
+            cut_end = core_end + 0.025
 
-
-def _common_prefix_length(left: str, right: str) -> int:
-    length = 0
-    for left_char, right_char in zip(left, right):
-        if left_char != right_char:
-            break
-        length += 1
-    return length
+        cut_start = max(0.0, min(cut_start, core_start))
+        cut_end = max(core_end, cut_end)
+        segment = Segment(cut_start, cut_end)
+        removed.append(segment)
+        compiled.append(
+            {
+                "id": f"cut-{number:04d}",
+                "token_ids": [
+                    str(tokens[index].get("id") or "")
+                    for index in range(start_i, end_i + 1)
+                ],
+                "source_text": "".join(
+                    str(tokens[index].get("text") or "")
+                    for index in range(start_i, end_i + 1)
+                ),
+                "start_i": start_i,
+                "end_i": end_i,
+                "core_start": round(core_start, 3),
+                "core_end": round(core_end, 3),
+                "start": round(cut_start, 3),
+                "end": round(cut_end, 3),
+                "absorbed_pause_before_ms": round(max(0.0, core_start - cut_start) * 1000),
+                "absorbed_pause_after_ms": round(max(0.0, cut_end - core_end) * 1000),
+                "preserved_join_pause_ms": round(
+                    (
+                        min(speech_guard, gap_before / 2.0)
+                        + min(speech_guard, gap_after / 2.0)
+                    )
+                    * 1000
+                ),
+            }
+        )
+    return removed, compiled
 
 
 def _segments_from_data(value: object) -> list[Segment]:
@@ -813,6 +1249,104 @@ def _merge_removed_segments(segments: list[Segment], duration: float) -> list[Se
         else:
             merged.append(segment)
     return [item for item in merged if item.duration >= 0.04]
+
+
+def _retained_dead_air_segments(
+    segments: list[TimingSegment],
+    removed_token_ids: set[str],
+    *,
+    duration: float | None = None,
+    threshold: float = RETAINED_DEAD_AIR_THRESHOLD_SECONDS,
+    target: float = RETAINED_DEAD_AIR_TARGET_SECONDS,
+    edge_guard: float = RETAINED_DEAD_AIR_EDGE_GUARD_SECONDS,
+) -> tuple[list[Segment], list[dict]]:
+    """Compress long gaps between adjacent retained ASR tokens.
+
+    Only originally adjacent tokens are considered. Gaps spanning AI-deleted
+    tokens are already closed by the semantic edit compiler and must not be
+    planned a second time.
+    """
+    tokens = flatten_segment_tokens(segments)
+    removed: list[Segment] = []
+    compiled: list[dict] = []
+    retained_each_side = max(float(edge_guard), float(target) / 2.0)
+    retained_indices = [
+        index
+        for index, token in enumerate(tokens)
+        if str(token.get("id") or "") not in removed_token_ids
+    ]
+    if not retained_indices:
+        return [], []
+
+    first = tokens[retained_indices[0]]
+    first_start = max(0.0, float(first.get("start") or 0.0))
+    if first_start > float(threshold):
+        cut_end = first_start - float(target)
+        if cut_end >= 0.04:
+            removed.append(Segment(0.0, cut_end))
+            compiled.append({
+                "id": f"pause-{len(compiled) + 1:04d}",
+                "left_token_id": "",
+                "right_token_id": str(first.get("id") or ""),
+                "source_gap_ms": round(first_start * 1000),
+                "preserved_gap_ms": round((first_start - cut_end) * 1000),
+                "start": 0.0,
+                "end": round(cut_end, 3),
+                "source": "leading_retained_token_gap",
+            })
+
+    for index in range(len(tokens) - 1):
+        left = tokens[index]
+        right = tokens[index + 1]
+        left_id = str(left.get("id") or "")
+        right_id = str(right.get("id") or "")
+        if left_id in removed_token_ids or right_id in removed_token_ids:
+            continue
+        left_end = max(0.0, float(left.get("end") or left.get("start") or 0.0))
+        right_start = max(left_end, float(right.get("start") or left_end))
+        gap = right_start - left_end
+        if gap <= float(threshold):
+            continue
+        cut_start = left_end + retained_each_side
+        cut_end = right_start - retained_each_side
+        if cut_end - cut_start < 0.04:
+            continue
+        removed.append(Segment(cut_start, cut_end))
+        compiled.append({
+            "id": f"pause-{len(compiled) + 1:04d}",
+            "left_token_id": left_id,
+            "right_token_id": right_id,
+            "source_gap_ms": round(gap * 1000),
+            "preserved_gap_ms": round((gap - (cut_end - cut_start)) * 1000),
+            "start": round(cut_start, 3),
+            "end": round(cut_end, 3),
+            "source": "adjacent_retained_token_gap",
+        })
+
+    if duration is not None:
+        last = tokens[retained_indices[-1]]
+        last_end = max(
+            0.0,
+            float(last.get("end") or last.get("start") or 0.0),
+        )
+        trailing_gap = max(0.0, float(duration) - last_end)
+        if trailing_gap > float(threshold):
+            cut_start = last_end + float(target)
+            if float(duration) - cut_start >= 0.04:
+                removed.append(Segment(cut_start, float(duration)))
+                compiled.append({
+                    "id": f"pause-{len(compiled) + 1:04d}",
+                    "left_token_id": str(last.get("id") or ""),
+                    "right_token_id": "",
+                    "source_gap_ms": round(trailing_gap * 1000),
+                    "preserved_gap_ms": round(
+                        (cut_start - last_end) * 1000
+                    ),
+                    "start": round(cut_start, 3),
+                    "end": round(float(duration), 3),
+                    "source": "trailing_retained_token_gap",
+                })
+    return removed, compiled
 
 
 def _protect_speech_from_silence(
@@ -936,36 +1470,40 @@ def _transcribe_cut_video_with_volcengine(
     tmp_dir: Path,
     appid: str | None,
     token: str | None,
+    api_key: str | None,
     words_per_line: int,
     max_lines: int,
     timeout: float,
+    asr_mode: str = "bigmodel_standard",
+    resource_id: str = DEFAULT_RESOURCE_ID,
+    boosting_table_id: str = "",
+    boosting_table_name: str = "",
+    business_terms: list[str] | None = None,
 ) -> tuple[list[TimingSegment], dict]:
 
     appid = appid or os.environ.get("VOLC_APP_ID")
     token = token or os.environ.get("VOLC_ACCESS_TOKEN")
-    if not appid:
-        raise RuntimeError("Missing Volcengine APP ID. Set VOLC_APP_ID or pass --volc-appid")
-    if not token:
-        raise RuntimeError("Missing Volcengine Access Token. Set VOLC_ACCESS_TOKEN or pass --volc-token")
+    api_key = api_key or os.environ.get("VOLC_API_KEY")
+    if not api_key and (not appid or not token):
+        raise RuntimeError("请配置豆包语音 API Key，或旧版 APP ID + Access Token")
 
     audio_path = tmp_dir / "volc_audio.wav"
     extract_wav(working_video, audio_path)
-    task_id = submit_audio(
-        audio_path=audio_path,
-        appid=appid,
-        token=token,
+    provider_result = transcribe_audio(
+        audio_path,
+        appid=appid or "",
+        token=token or "",
+        api_key=api_key or "",
+        mode=asr_mode,
+        resource_id=resource_id,
+        boosting_table_id=boosting_table_id,
+        boosting_table_name=boosting_table_name,
+        business_terms=business_terms,
         words_per_line=words_per_line,
         max_lines=max_lines,
-    )
-    result = query_until_done(
-        appid=appid,
-        token=token,
-        task_id=task_id,
-        blocking=1,
-        poll_interval=2.0,
         timeout=timeout,
     )
-    items = convert_utterances(result)
+    items = provider_result["items"]
     segments = [
         TimingSegment(
             start=float(item["start_ms"]) / 1000,
@@ -976,20 +1514,110 @@ def _transcribe_cut_video_with_volcengine(
         for item in items
         if item.get("text")
     ]
+    result = dict(provider_result["response"])
+    result["_provider"] = provider_result["provider"]
+    result["_requested_provider"] = provider_result["requested_provider"]
+    result["_fallback_reason"] = provider_result["fallback_reason"]
     return segments, result
 
 
-def _run_transcript_analysis(segments: list[TimingSegment], args: argparse.Namespace) -> dict:
+def _run_transcript_analysis(
+    segments: list[TimingSegment],
+    args: argparse.Namespace,
+    style: dict,
+    width: int,
+    height: int,
+    source_video: Path | None = None,
+    temporary_dir: Path | None = None,
+) -> dict:
     if not args.llm_enabled:
         return {"status": "skipped", "reason": "disabled", "corrections": [], "break_hints": [], "allowed_breaks": [], "forbidden_breaks": [], "protected_spans": [], "repeat_candidates": [], "delete_ranges": [], "final_sentences": []}
-    return analyze_transcript(
-        flatten_segment_tokens(segments),
+    capacity = build_layout_capacity(style, width, height)
+    tokens = flatten_segment_tokens(segments)
+    prosody_boundaries: list[dict[str, Any]] = []
+    prosody_error = ""
+    if source_video is not None and temporary_dir is not None:
+        try:
+            source_audio = temporary_dir / "volc_audio.wav"
+            if not source_audio.exists():
+                extract_wav(source_video, source_audio)
+            prosody_boundaries = extract_prosody_boundaries(tokens, source_audio)
+            prosody_by_token = {
+                str(item.get("after_token_id") or ""): item
+                for item in prosody_boundaries
+            }
+            for token in tokens:
+                evidence = prosody_by_token.get(str(token.get("id") or ""))
+                if evidence:
+                    token["prosody_after"] = evidence
+        except Exception as exc:
+            # Prosody is additional evidence, not a reason to lose an otherwise
+            # safe transcript analysis. Keep the failure visible for auditing.
+            prosody_error = f"{type(exc).__name__}: {exc}"
+
+    def audio_evidence(operation: dict[str, Any]) -> dict[str, Any] | None:
+        if source_video is None or temporary_dir is None:
+            return None
+        source_indices = operation.get("source_indices") or []
+        if len(source_indices) != 2:
+            return None
+        start_i, end_i = int(source_indices[0]), int(source_indices[1])
+        if start_i < 0 or end_i >= len(tokens) or end_i < start_i:
+            return None
+        source_audio = temporary_dir / "volc_audio.wav"
+        if not source_audio.exists():
+            extract_wav(source_video, source_audio)
+        return recheck_audio_span(
+            source_audio,
+            temporary_dir / f"semantic-recheck-{start_i}-{end_i}.wav",
+            start_seconds=float(tokens[start_i].get("start", 0)),
+            end_seconds=float(tokens[end_i].get("end", 0)),
+            expected_text=str(operation.get("replacement") or ""),
+            appid=str(args.volc_appid or os.environ.get("VOLC_APP_ID") or ""),
+            token=str(args.volc_token or os.environ.get("VOLC_ACCESS_TOKEN") or ""),
+            api_key=str(args.volc_api_key or os.environ.get("VOLC_API_KEY") or ""),
+            mode=str(args.volc_asr_mode or "bigmodel_standard"),
+            resource_id=str(args.volc_resource_id or DEFAULT_RESOURCE_ID),
+            boosting_table_id=str(args.volc_boosting_table_id or ""),
+            boosting_table_name=str(args.volc_boosting_table_name or ""),
+            business_terms=[
+                line.strip()
+                for line in str(args.business_terms or "").splitlines()
+                if line.strip()
+            ],
+            timeout=min(float(args.volc_timeout), 180.0),
+        )
+
+    result = analyze_transcript(
+        tokens,
         base_url=str(args.llm_base_url or os.environ.get("AI_CUTTING_LLM_BASE_URL") or ""),
         model=str(args.llm_model or os.environ.get("AI_CUTTING_LLM_MODEL") or ""),
         api_key=str(os.environ.get("AI_CUTTING_LLM_API_KEY") or ""),
         timeout=float(args.llm_timeout),
         cache_dir=LLM_CACHE_DIR,
+        layout=capacity,
+        style=style,
+        width=width,
+        height=height,
+        fast_model=str(args.llm_fast_model or args.llm_model or os.environ.get("AI_CUTTING_LLM_MODEL") or ""),
+        reasoning_model=str(args.llm_reasoning_model or args.llm_fast_model or args.llm_model or ""),
+        protocol=str(args.llm_protocol or "anchored-markdown-v2"),
+        business_terms=[line.strip() for line in str(args.business_terms or "").splitlines() if line.strip()],
+        audio_evidence_provider=audio_evidence,
     )
+    result["prosody"] = {
+        "version": 1,
+        "status": "ok" if prosody_boundaries else ("failed" if prosody_error else "skipped"),
+        "error": prosody_error,
+        "boundary_count": len(prosody_boundaries),
+        "medium_or_strong_count": sum(
+            1
+            for item in prosody_boundaries
+            if item.get("prosody_strength") in {"medium", "strong"}
+        ),
+        "boundaries": prosody_boundaries,
+    }
+    return result
 
 
 def _intelligent_segments(
@@ -1002,19 +1630,19 @@ def _intelligent_segments(
 ) -> list[TimingSegment]:
     tokens = flatten_segment_tokens(segments)
     apply_high_confidence_corrections(tokens, analysis)
-    groups, layout_audit = layout_tokens_with_ai(
-        tokens,
-        style,
-        width,
-        height,
-        analysis,
-        base_url=str(args.llm_base_url or os.environ.get("AI_CUTTING_LLM_BASE_URL") or ""),
-        model=str(args.llm_model or os.environ.get("AI_CUTTING_LLM_MODEL") or ""),
-        api_key=str(os.environ.get("AI_CUTTING_LLM_API_KEY") or ""),
-        timeout=float(args.llm_timeout),
-        cache_dir=LLM_CACHE_DIR,
-    )
-    analysis["layout_decision"] = layout_audit
+    token_by_id = {str(token.get("id") or ""): token for token in tokens}
+    groups: list[list[dict]] = []
+    for caption in analysis.get("captions", analysis.get("final_sentences", [])):
+        group = [token_by_id[str(token_id)] for token_id in caption.get("token_ids", []) if str(token_id) in token_by_id]
+        if any(str(token.get("text") or "") for token in group):
+            groups.append(group)
+    if not groups:
+        groups = segment_tokens(tokens, style, width, height)
+        analysis["layout_decision"] = {
+            "status": "fallback",
+            "reason": "legacy_analysis_without_captions",
+            "chunks": [{"status": "fallback", "reason": "legacy_analysis_without_captions"}],
+        }
     result: list[TimingSegment] = []
     for group in groups:
         visible = [token for token in group if str(token.get("text") or "")]
@@ -1031,6 +1659,140 @@ def _intelligent_segments(
     return result or segments
 
 
+def _build_automatic_quality_gate(
+    analysis: dict[str, Any], segments: list[TimingSegment]
+) -> dict[str, Any]:
+    reasons: list[str] = []
+    warnings: list[str] = []
+    validation = analysis.get("validation") or {}
+    if analysis.get("status") != "ok":
+        root_reason = str(analysis.get("reason") or "未知错误")
+        return {
+            "version": 1,
+            "passed": False,
+            "status": "blocked",
+            "blocking_reasons": [f"语义分析失败：{root_reason}"],
+            "warnings": [],
+            "metrics": {
+                "corrections": 0,
+                "deletion_candidates": 0,
+                "verified_deletions": 0,
+                "layout_fallbacks": 0,
+                "api_calls": int(analysis.get("api_calls", 0)),
+                "caption_coverage": 0.0,
+                "pixel_overflows": 0,
+                "layout_capacity": analysis.get("layout_capacity", {}),
+            },
+        }
+    if validation and not validation.get("valid", False):
+        reasons.extend(str(item) for item in validation.get("errors", [])[:4])
+    layout_capacity = validation.get("layout_capacity") if isinstance(validation.get("layout_capacity"), dict) else {}
+    if layout_capacity.get("font_fallback"):
+        warnings.append(
+            f"预设字体“{layout_capacity.get('font_family') or '未知字体'}”未安装，"
+            "预览使用了替代字体；字幕发布只校验 11 字上限"
+        )
+    pipeline_version = str(analysis.get("pipeline_version") or "")
+    semantic_pipeline = pipeline_version.startswith("semantic-edit-v1")
+    direct_ai_pipeline = pipeline_version == MARKDOWN_PROTOCOL_VERSION
+    if (
+        pipeline_version.startswith("holistic-")
+        or semantic_pipeline
+        or direct_ai_pipeline
+    ):
+        if float(validation.get("caption_coverage", 0)) != 1.0:
+            reasons.append("字幕没有完整覆盖全文 token")
+    layout = analysis.get("layout_decision") or {}
+    fallback_chunks = [
+        chunk for chunk in layout.get("chunks", [])
+        if chunk.get("status") not in {"ai", "validated_local"}
+    ]
+    if layout.get("status") not in {"ai", "validated_local"} or fallback_chunks:
+        reasons.append(f"存在 {len(fallback_chunks)} 个未验证的字幕布局回退")
+    unverified = [
+        item
+        for item in analysis.get("applied_delete_ranges", [])
+        if item.get("verification", {}).get("status")
+        not in ({"verified", "executed"} if direct_ai_pipeline else {"verified"})
+    ]
+    if unverified:
+        reasons.append(
+            f"存在 {len(unverified)} 个没有被程序精确执行的 AI 删除"
+            if direct_ai_pipeline
+            else f"存在 {len(unverified)} 个未经双重验证的删除"
+        )
+    unapplied_direct_deletions: list[dict] = []
+    if direct_ai_pipeline:
+        applied_keys = {
+            tuple(str(token_id) for token_id in item.get("token_ids", []))
+            for item in analysis.get("applied_delete_ranges", [])
+            if item.get("token_ids")
+        }
+        unapplied_direct_deletions = [
+            item
+            for item in analysis.get("delete_ranges", [])
+            if tuple(str(token_id) for token_id in item.get("token_ids", []))
+            not in applied_keys
+        ]
+        if unapplied_direct_deletions:
+            reasons.append(
+                f"AI 标记删除的 {len(unapplied_direct_deletions)} 个片段没有进入音视频剪切计划"
+            )
+    critical_uncertain = int(analysis.get("critical_uncertain_count", 0) or 0)
+    uncertain_count = int(analysis.get("uncertain_operation_count", 0) or 0)
+    if critical_uncertain:
+        reasons.append(f"存在 {critical_uncertain} 个关键语义操作缺少音频或独立复核证据")
+    elif uncertain_count:
+        warnings.append(f"有 {uncertain_count} 个低风险语义候选不确定，已保留原话生成安全成片")
+    if (
+        pipeline_version.startswith("holistic-")
+        or semantic_pipeline
+        or direct_ai_pipeline
+    ) and analysis.get("skipped_delete_ranges"):
+        skipped_count = len(analysis.get("skipped_delete_ranges", []))
+        if direct_ai_pipeline:
+            reasons.append(f"存在 {skipped_count} 个无法精确映射到时间轴的 AI 删除")
+        elif validation.get("caption_coverage_basis") == "all_source_tokens_before_verified_deletion":
+            warnings.append(f"有 {skipped_count} 个 AI 删除建议未通过本地安全门，已自动保留原文")
+        else:
+            reasons.append(f"存在 {skipped_count} 个未通过本地安全门的 AI 删除，字幕覆盖无法确认")
+    if not direct_ai_pipeline:
+        for index, segment in enumerate(segments[1:], start=2):
+            text = str(segment.text or "").strip()
+            previous_text = str(segments[index - 2].text or "").strip()
+            bad_continuation = (
+                text.startswith("的")
+                or (text.startswith("了") and not text.startswith("了解"))
+                or (text.startswith("系") and previous_text.endswith("体"))
+                or (text.startswith("品") and previous_text.endswith("产"))
+                or (text.startswith("角") and previous_text.endswith(("上", "下")))
+            )
+            if len(text) <= 8 and bad_continuation:
+                reasons.append(f"第 {index} 条字幕以承接字“{text[:1]}”开头")
+    if not analysis.get("corrections"):
+        warnings.append("本次没有产生自动纠错，请确保 ASR 原文无需修正")
+    return {
+        "version": 1,
+        "passed": not reasons,
+        "status": ("safe_output" if not reasons and uncertain_count else ("passed" if not reasons else "blocked")),
+        "blocking_reasons": reasons,
+        "warnings": warnings,
+        "metrics": {
+            "corrections": len(analysis.get("corrections", [])),
+            "deletion_candidates": len(analysis.get("deletion_candidates", analysis.get("delete_ranges", []))),
+            "verified_deletions": len(analysis.get("applied_delete_ranges", [])),
+            "unapplied_deletions": len(unapplied_direct_deletions),
+            "compiled_delete_segments": len(analysis.get("compiled_delete_segments", [])),
+            "compiled_pause_segments": len(analysis.get("compiled_pause_segments", [])),
+            "layout_fallbacks": len(fallback_chunks),
+            "api_calls": int(analysis.get("api_calls", 0)),
+            "caption_coverage": float(validation.get("caption_coverage", 0)),
+            "pixel_overflows": int(validation.get("pixel_overflows", 0)),
+            "layout_capacity": analysis.get("layout_capacity", {}),
+        },
+    }
+
+
 def _intelligent_title(
     title: str,
     style: dict,
@@ -1039,26 +1801,8 @@ def _intelligent_title(
     analysis: dict,
     args: argparse.Namespace,
 ) -> tuple[str, dict]:
-    lines: list[str] = []
-    audits: list[dict] = []
-    source_lines = [line.strip() for line in str(title or "").replace("\r", "").split("\n") if line.strip()]
-    for line_index, line in enumerate(source_lines or [str(title or "")], start=1):
-        tokens = tokens_from_text(line, 0.0, 1.0, prefix=f"title-{line_index}")
-        groups, audit = layout_tokens_with_ai(
-            tokens,
-            style,
-            width,
-            height,
-            analysis,
-            base_url=str(args.llm_base_url or os.environ.get("AI_CUTTING_LLM_BASE_URL") or ""),
-            model=str(args.llm_model or os.environ.get("AI_CUTTING_LLM_MODEL") or ""),
-            api_key=str(os.environ.get("AI_CUTTING_LLM_API_KEY") or ""),
-            timeout=float(args.llm_timeout),
-            cache_dir=LLM_CACHE_DIR,
-        )
-        lines.extend("".join(str(token.get("text") or "") for token in group) for group in groups)
-        audits.append(audit)
-    return "\n".join(lines).strip() or wrap_title_text(title, style, width, height, analysis), {"status": "ai", "chunks": audits}
+    wrapped = wrap_title_text(title, style, width, height, analysis)
+    return wrapped, {"status": "local", "source": "shared_title_wrap", "chunks": []}
 
 
 if __name__ == "__main__":

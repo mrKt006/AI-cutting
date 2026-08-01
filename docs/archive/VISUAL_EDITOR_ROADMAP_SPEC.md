@@ -1,5 +1,7 @@
 # AI-cutting 完整可视化剪辑器 Roadmap Spec
 
+> 历史方案，不代表当前生产链路。仅用于追溯实验结论。
+
 ## 1. Summary
 
 本 Spec 描述 AI-cutting 从“口播精修 MVP”逐步升级为“轻量剪辑软件”的完整路线。

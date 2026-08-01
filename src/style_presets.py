@@ -5,6 +5,7 @@ from copy import deepcopy
 from pathlib import Path
 from typing import Any
 
+from font_assets import resolved_font_family
 from safe_json import read_json_file
 
 
@@ -306,7 +307,7 @@ def subtitle_to_ass_style(style: dict[str, Any], width: int, height: int) -> str
     opacity_alpha = 100 - int(style.get("opacity", 100))
     outline_color = style.get("glow_color") if style.get("glow_enabled") else style.get("outline_color", "#000000")
     return (
-        f"Style: Default,{style.get('font_family', 'Microsoft YaHei')},{font_size},"
+        f"Style: Default,{resolved_font_family(style.get('font_family'))},{font_size},"
         f"{hex_to_ass(style.get('primary_color', '#ffffff'), alpha_percent=opacity_alpha)},&H0000FFFF,"
         f"{hex_to_ass(outline_color or '#000000')},"
         f"{hex_to_ass(style.get('background_color', '#000000'), alpha_percent=back_alpha)},"

@@ -1,0 +1,45 @@
+{
+  "version": 2,
+  "schema": "semantic-edit-gold-v2",
+  "source": "7.mp4",
+  "source_sha256": "ab30801d2eff53e8c2db86dfd5275a9d4c71251cfe8f54700c5b011e59d27ddf",
+  "source_bytes": 673349265,
+  "status": "draft_pending_review",
+  "generated_at": "2026-07-19T12:58:21",
+  "transcript": {
+    "text": "",
+    "segments": [],
+    "tokens": [],
+    "source_job": ""
+  },
+  "correction_labels": [],
+  "deletion_labels": [],
+  "preferred_takes": [],
+  "forbidden_deletions": [],
+  "ambiguous_spans": [],
+  "business_terms": [],
+  "semantic_acceptance": {
+    "publish_without_changes": null,
+    "critical_term_errors": null,
+    "wrong_deletion_duration_ms": null
+  },
+  "legacy_layout_labels": {
+    "protected_phrases": [],
+    "breakpoints": []
+  },
+  "cover_safe_zones": {
+    "avoid_top_ratio": 0.1,
+    "person_safe_center_width_ratio": 0.45,
+    "title_regions": [
+      "top",
+      "bottom"
+    ],
+    "reviewed": false
+  },
+  "review": {
+    "status": "pending",
+    "reviewed_at": null,
+    "reviewed_by": null,
+    "notes": "AI 只生成候选草稿；expected_* 未人工填写前不得计入发布门。"
+  }
+}

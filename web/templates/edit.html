@@ -32,13 +32,15 @@
         <span id="save-state" class="save-state" title="修改会自动保存，也可按 Ctrl+S 立即保存">已自动保存</span>
         <button id="shortcut-help-btn" class="tool-button" type="button" aria-expanded="false" aria-controls="shortcut-panel">快捷键</button>
         <button id="save-btn" class="secondary-action editor-shortcut-only" type="button" tabindex="-1">保存</button>
+        {% if review_mode %}
         <button id="complete-review-btn" class="secondary-action review-action{% if review_status == 'completed' %} is-complete{% endif %}" type="button" data-status="{{ review_status }}">{{ "已完成复核" if review_status == "completed" else "完成复核" }}</button>
+        {% endif %}
         <button id="render-btn" class="primary-action" type="button" {% if project.preview_source != "clean-no-subtitles" %}disabled title="当前任务没有无字幕精修源，请重新处理后再导出"{% endif %}>导出精修版</button>
       </div>
     </header>
-    <div id="shortcut-panel" class="shortcut-panel" hidden>
+    <dialog id="shortcut-panel" class="shortcut-panel" aria-labelledby="shortcut-panel-title">
       <div class="shortcut-panel-head">
-        <strong>快捷键</strong>
+        <strong id="shortcut-panel-title">快捷键</strong>
         <button id="shortcut-close-btn" class="tool-button" type="button">关闭</button>
       </div>
       <div class="shortcut-grid">
@@ -62,7 +64,7 @@
         <span>隐藏字幕</span><kbd>H</kbd>
         <span>插入空隙</span><kbd>G</kbd>
       </div>
-    </div>
+    </dialog>
 
     <main class="edit-workspace roadmap-editor">
       <aside id="sentence-panel" class="sentence-panel">
@@ -111,6 +113,7 @@
       </aside>
 
       <section class="stage-panel">
+        <div id="editor-source-status" class="editor-warning" hidden></div>
         {% if project.preview_warning %}
         <div class="editor-warning">{{ project.preview_warning }} 当前页面仅供查看，不能导出精修版。</div>
         {% endif %}
@@ -119,7 +122,7 @@
           <button class="tool-button" type="button" data-stage-mode="cover">封面</button>
         </div>
         <div class="video-stage">
-          <div class="video-frame" id="video-frame">
+          <div class="video-frame{% if not editor_source_ready %} burned-source-fallback{% endif %}" id="video-frame">
             <video id="edit-video" src="{{ video_url }}" controls preload="metadata"></video>
             <video id="timeline-preview-video" class="timeline-preview-video" preload="auto" playsinline></video>
             <img id="cover-preview-image" class="cover-preview-image" src="data:image/gif;base64,R0lGODlhAQABAAD/ACwAAAAAAQABAAACADs=" alt="封面预览" hidden>
@@ -360,6 +363,8 @@
     const coverPresetUrl = `/api/jobs/{{ job.id }}/cover-style-preset?item={{ item_id }}`;
     const completeReviewUrl = `/api/jobs/{{ job.id }}/complete-review?item={{ item_id }}`;
     const renderUrl = `/jobs/{{ job.id }}/render-edited?item={{ item_id }}`;
+    const editorSourceUrl = `/api/jobs/{{ job.id }}/editor-source?item={{ item_id }}`;
+    const editorSourceReady = {{ editor_source_ready|tojson }};
     const video = document.getElementById("edit-video");
     const timelinePreviewVideo = document.getElementById("timeline-preview-video");
     const videoFrame = document.getElementById("video-frame");
@@ -382,6 +387,7 @@
     const subtitlePreview = document.getElementById("subtitle-preview");
     const titlePreview = document.getElementById("title-preview");
     const saveState = document.getElementById("save-state");
+    const editorSourceStatus = document.getElementById("editor-source-status");
     const completeReviewBtn = document.getElementById("complete-review-btn");
     const coverTitle = document.getElementById("cover-text");
     const coverPreviewImage = document.getElementById("cover-preview-image");
@@ -532,6 +538,32 @@
     const timelineTrackOffset = 44;
     const defaultTimelineStatus = "拖动片段调整顺序，拖两端裁切；按 Alt 拖动可留空。";
 
+    async function prepareEditorSource() {
+      if (editorSourceReady) return;
+      editorSourceStatus.hidden = false;
+      editorSourceStatus.textContent = "正在后台准备无字幕精修源。完成后会自动刷新，当前可先查看字幕和 AI 修改。";
+      renderBtn.disabled = true;
+      try {
+        let response = await fetch(editorSourceUrl, {method: "POST"});
+        let state = await response.json();
+        if (!response.ok) throw new Error(state.detail || "无法启动精修源准备");
+        while (state.status === "preparing" || state.status === "absent") {
+          await new Promise((resolve) => setTimeout(resolve, 1500));
+          response = await fetch(editorSourceUrl);
+          state = await response.json();
+          if (!response.ok) throw new Error(state.detail || "无法读取精修源状态");
+        }
+        if (state.status === "ready") {
+          editorSourceStatus.textContent = "无字幕精修源已准备完成，正在切换……";
+          window.location.reload();
+          return;
+        }
+        throw new Error(state.error || "精修源准备失败");
+      } catch (error) {
+        editorSourceStatus.textContent = `无字幕精修源准备失败：${error.message || "未知错误"}`;
+      }
+    }
+
     function ensureProjectShape() {
       project.settings = project.settings || {subtitle_offset: 0};
       project.title = project.title || {cover_text: "", video_text: "", show_video_title: false};
@@ -629,7 +661,8 @@
     }
 
     function setShortcutPanel(open) {
-      shortcutPanel.hidden = !open;
+      if (open && !shortcutPanel.open) shortcutPanel.showModal();
+      if (!open && shortcutPanel.open) shortcutPanel.close();
       shortcutHelpBtn.setAttribute("aria-expanded", open ? "true" : "false");
     }
 
@@ -1921,7 +1954,7 @@
       dirty = value;
       saveState.textContent = dirty ? "等待自动保存" : "已自动保存";
       saveState.classList.toggle("dirty", dirty);
-      if (dirty && completeReviewBtn.dataset.status === "completed") {
+      if (dirty && completeReviewBtn?.dataset.status === "completed") {
         completeReviewBtn.dataset.status = "needs_review";
         completeReviewBtn.textContent = "需重新复核";
         completeReviewBtn.classList.remove("is-complete");
@@ -3616,6 +3649,7 @@
     }
 
     async function completeReview() {
+      if (!completeReviewBtn) return;
       completeReviewBtn.disabled = true;
       const saved = await saveProject();
       if (!saved) {
@@ -3907,7 +3941,7 @@
     document.getElementById("reflow-btn").addEventListener("click", reflowTranscript);
     shortcutHelpBtn.addEventListener("click", (event) => {
       event.stopPropagation();
-      setShortcutPanel(shortcutPanel.hidden);
+      setShortcutPanel(!shortcutPanel.open);
     });
     shortcutCloseBtn.addEventListener("click", () => setShortcutPanel(false));
     document.getElementById("split-playhead-btn").addEventListener("click", splitAtPlayhead);
@@ -3980,7 +4014,7 @@
     document.getElementById("next-btn").addEventListener("click", () => selectByOffset(1));
     playBtn.addEventListener("click", togglePlayback);
     playSelectionBtn.addEventListener("click", previewSelectedClip);
-    completeReviewBtn.addEventListener("click", completeReview);
+    completeReviewBtn?.addEventListener("click", completeReview);
 
     video.addEventListener("play", () => {
       if (!allowSourceClipPlayback && previewClipEndTime === null) {
@@ -4055,7 +4089,7 @@
       hideContextMenu();
     });
     document.addEventListener("click", (event) => {
-      if (shortcutPanel.hidden) return;
+      if (!shortcutPanel.open) return;
       if (event.target.closest("#shortcut-panel") || event.target.closest("#shortcut-help-btn")) return;
       setShortcutPanel(false);
     });
@@ -4229,6 +4263,7 @@
     updateModeButtons();
     updatePlaybackButton();
     renderAll();
+    prepareEditorSource();
     scheduleTimelinePreview(0);
     startTranscriptFrameLoop();
   </script>

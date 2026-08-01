@@ -1,11 +1,10 @@
 from __future__ import annotations
 
 import re
-import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
-from ffmpeg_utils import media_duration, run
+from ffmpeg_utils import media_duration, probe_media, run
 
 
 @dataclass(frozen=True)
@@ -19,20 +18,27 @@ class Segment:
 
 
 def detect_silences(video: Path, noise: str, min_duration: float) -> list[Segment]:
+    media = probe_media(video)
+    if not any(
+        isinstance(stream, dict) and stream.get("codec_type") == "audio"
+        for stream in media.get("streams", [])
+    ):
+        return []
     cmd = [
         "ffmpeg",
         "-hide_banner",
         "-i",
         str(video),
+        "-vn",
+        "-map",
+        "0:a:0",
         "-af",
         f"silencedetect=noise={noise}:d={min_duration}",
         "-f",
         "null",
         "-",
     ]
-    proc = subprocess.run(cmd, text=True, encoding="utf-8", errors="replace", capture_output=True, check=False)
-    if proc.returncode != 0:
-        raise RuntimeError(proc.stderr.strip() or "ffmpeg silencedetect failed")
+    proc = run(cmd)
 
     starts: list[float] = []
     silences: list[Segment] = []

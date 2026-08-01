@@ -24,7 +24,6 @@
       <nav class="nav-links" aria-label="主要导航">
         <a class="nav-link" href="/">任务</a>
         <a class="nav-link" href="/style-presets">样式预设</a>
-        <a class="nav-link" href="/evaluation">质量</a>
         <a class="nav-link is-active" href="/settings">设置</a>
       </nav>
     </header>
@@ -48,74 +47,143 @@
             <div class="runtime-grid">
               <div class="runtime-item {{ 'ok' if env.ffmpeg_ready else 'warn' }}">
                 <span>FFmpeg / FFprobe</span>
-                <strong>{{ '可用' if env.ffmpeg_ready else '未检测到' }}</strong>
-                <small>{{ env.ffmpeg_path if env.ffmpeg_ready else env.ffmpeg_error }}</small>
+                <strong>{{ ('项目固定版' if env.ffmpeg_managed else '系统兼容版') if env.ffmpeg_ready else '未检测到' }}</strong>
+                <small>{{ (env.ffmpeg_version ~ ' · ' ~ env.ffmpeg_path) if env.ffmpeg_ready else env.ffmpeg_error }}</small>
+              </div>
+              <div class="runtime-item {{ 'ok' if env.video_encoder_hardware else 'warn' }}">
+                <span>视频编码</span>
+                <strong>{{ env.video_encoder or '等待检测' }}</strong>
+                <small>{{ env.video_encoder_summary or '将使用 CPU 兼容模式' }}</small>
+                {% if env.video_encoder_tests %}
+                <details class="runtime-diagnostics">
+                  <summary>查看编码器自检</summary>
+                  {% for test in env.video_encoder_tests %}
+                  <small>{{ '✓' if test.passed else '×' }} {{ test.encoder }}：{{ test.reason }}</small>
+                  {% endfor %}
+                </details>
+                {% endif %}
               </div>
               <div class="runtime-item {{ 'ok' if env.volc_ready else 'warn' }}">
                 <span>火山引擎凭证</span>
                 <strong>{{ '已配置' if env.volc_ready else '未配置' }}</strong>
-                <small>{{ '可以创建识别任务。' if env.volc_ready else '填写 APP ID 和 Access Token 后才能开始处理。' }}</small>
+                <small>{{ '可以创建识别任务。' if env.volc_ready else '旧版控制台填写 APP ID 与 Access Token；新版控制台填写 API Key。' }}</small>
               </div>
               <div class="runtime-item {{ 'ok' if env.llm_ready else 'warn' }}">
                 <span>字幕语义模型</span>
                 <strong>{{ '已配置' if env.llm_ready else '未配置' }}</strong>
-                <small>{{ '新任务会自动分析字幕。' if env.llm_ready else '可选；未配置时使用本地断句算法。' }}</small>
+                <small>{{ '新任务会自动执行语义编辑与字幕断句。' if env.llm_ready else '必须配置；未配置时无法生成 AI 最终字幕。' }}</small>
               </div>
             </div>
           </fieldset>
 
           <fieldset>
             <legend>字幕语义分析</legend>
-            <label class="check block-check">
-              <input type="checkbox" name="llm_enabled" value="1" {{ 'checked' if settings.llm_enabled else '' }}>
-              <span>新任务自动分析错字、语义切点和重复内容</span>
-            </label>
             <div class="credential-grid">
               <label class="field">
-                <span>OpenAI-compatible Base URL</span>
+                <span>模型接口地址</span>
                 <input type="url" name="llm_base_url" value="{{ settings.llm_base_url }}" placeholder="https://api.example.com/v1" autocomplete="off">
               </label>
               <label class="field">
-                <span>Model</span>
-                <input type="text" name="llm_model" value="{{ settings.llm_model }}" placeholder="模型名称" autocomplete="off">
+                <span>字幕断句模型</span>
+                <input type="text" name="llm_fast_model" value="{{ settings.llm_fast_model }}" placeholder="deepseek-v4-flash" autocomplete="off">
+                <small class="field-note">Flash 读取已编辑文案，只决定每条字幕在哪里结束。</small>
               </label>
               <label class="field">
-                <span>API Key</span>
+                <span>语义编辑模型</span>
+                <input type="text" name="llm_reasoning_model" value="{{ settings.llm_reasoning_model }}" placeholder="deepseek-v4-pro" autocomplete="off">
+                <small class="field-note">Pro 阅读全文，直接决定纠错与删除；程序不改写其语义决定。</small>
+              </label>
+              <label class="field">
+                <span>API 密钥</span>
                 <input type="password" name="llm_api_key" placeholder="{{ '已保存，留空则不修改' if settings.has_llm_api_key else '粘贴 API Key' }}" autocomplete="off">
               </label>
             </div>
-            <p class="field-note">只发送带编号的字幕文本，不上传音频或视频。纠错可自动生效，重复内容只标记等待确认。</p>
+            <p class="field-note">只发送文字和停顿，不上传音频或视频。Pro 用锚点文案表达语义编辑；Flash 只返回原文中已有的边界编号。</p>
             <div class="submit-row compact-submit-row">
               <button id="test-llm-btn" class="secondary-action" type="button">测试已保存配置</button>
               <span id="test-llm-status" class="field-note" aria-live="polite"></span>
             </div>
           </fieldset>
 
+          <details class="compat-settings">
+            <summary>
+              <strong>高级兼容设置</strong>
+              <small>语音识别凭证、旧接口与火山热词表</small>
+            </summary>
           <fieldset>
             <legend>火山引擎 API</legend>
             <div class="credential-grid">
               <label class="field">
                 <span>APP ID</span>
                 <input type="text" name="volc_app_id" value="{{ settings.volc_app_id }}" placeholder="例如：209222262" autocomplete="off">
+                <small class="field-note">你截图中的旧版控制台使用这一项。</small>
               </label>
               <label class="field">
                 <span>Access Token</span>
                 <input type="password" name="volc_access_token" placeholder="{{ '已保存，留空则不修改' if settings.has_volc_access_token else '粘贴火山引擎 Access Token' }}" autocomplete="off">
+                <small class="field-note">复制当前应用“服务接口认证信息”中的 Access Token；Secret Key 不需要填写。</small>
+              </label>
+              <label class="field field-wide developer-settings">
+                <span>新版控制台 API Key（可选）</span>
+                <input type="password" name="volc_api_key" placeholder="{{ '已保存，留空则不修改' if settings.has_volc_api_key else '粘贴新版控制台的 API Key' }}" autocomplete="off">
+                <small class="field-note">只有顶部切换到新版控制台后才使用；填写后会优先于旧版凭证。</small>
+              </label>
+              <label class="field">
+                <span>识别模式</span>
+                <select name="volc_asr_mode" id="volc-asr-mode">
+                  <option value="bigmodel_standard" {{ 'selected' if settings.volc_asr_mode == 'bigmodel_standard' else '' }}>豆包录音文件识别 2.0（已开通标准版）</option>
+                  <option value="bigmodel_flash" {{ 'selected' if settings.volc_asr_mode == 'bigmodel_flash' else '' }}>豆包大模型极速版</option>
+                  <option value="legacy_subtitle" {{ 'selected' if settings.volc_asr_mode == 'legacy_subtitle' else '' }}>旧字幕识别接口</option>
+                </select>
+                <small class="field-note">标准版会自动提交本地音频并等待识别完成，无需上传到网盘。</small>
+              </label>
+              <label class="field developer-settings">
+                <span>资源 ID（高级）</span>
+                <input type="text" id="volc-resource-id" name="volc_resource_id" value="{{ settings.volc_resource_id }}" placeholder="由识别模式自动选择" autocomplete="off">
+                <small class="field-note">留空即可：标准版 2.0 使用 volc.seedasr.auc，极速版使用 volc.bigasr.auc_turbo。</small>
+              </label>
+              <label class="field">
+                <span>热词表 ID</span>
+                <input type="text" name="volc_boosting_table_id" value="{{ settings.volc_boosting_table_id }}" placeholder="可选：boosting_table_id" autocomplete="off">
+              </label>
+              <label class="field">
+                <span>热词表名称</span>
+                <input type="text" name="volc_boosting_table_name" value="{{ settings.volc_boosting_table_name }}" placeholder="ID 留空时可填 boosting_table_name" autocomplete="off">
               </label>
             </div>
-            <p class="field-note">凭证只保存在本机的本地配置文件里。准备公网部署前，需要单独做密钥加密和用户隔离。</p>
+            <p class="field-note">新任务默认使用标准版 2.0；接口不可用时自动回退旧接口，并在任务诊断中记录原因。热词表可以暂时不填，凭证只保存在本机。</p>
+          </fieldset>
+          </details>
+
+          <fieldset>
+            <legend>业务词典</legend>
+            <div class="field field-wide">
+              <span id="business-terms-label">产品、人名与行业词</span>
+              <textarea id="business-terms-source" name="business_terms" rows="5" aria-labelledby="business-terms-label" aria-describedby="business-terms-help" placeholder="每行一个词，例如：获客体系&#10;企业微信&#10;产品信息">{{ settings.business_terms_text }}</textarea>
+              <div class="term-editor" id="business-terms-editor" hidden>
+                <div class="term-entry-row">
+                  <input id="business-term-input" type="text" maxlength="9" placeholder="输入一个词，例如：聚逗" autocomplete="off" aria-describedby="business-term-status">
+                  <button id="business-term-add" class="ghost-button" type="button">添加词语</button>
+                </div>
+                <div class="term-list-meta">
+                  <strong id="business-term-count">0 个词语</strong>
+                  <span>点击词语右侧按钮即可删除</span>
+                </div>
+                <ul class="term-list" id="business-term-list" aria-labelledby="business-terms-label"></ul>
+                <p class="term-empty" id="business-term-empty">还没有词语。加入品牌、产品、人名或容易识别错的行业词。</p>
+                <p class="term-editor-status" id="business-term-status" aria-live="polite"></p>
+              </div>
+              <small class="field-note" id="business-terms-help">未配置火山热词表时，这些词会直接作为 context 热词传给豆包 ASR，同时供 Pro 纠错和保护关键名词。每个词少于 10 个字，不要添加“的、是”等普通词。</small>
+            </div>
           </fieldset>
 
           <fieldset>
             <legend>字幕与剪辑微调</legend>
             <div class="credential-grid">
               <label class="field">
-                <span>字幕延迟（秒）</span>
-                <input type="number" name="subtitle_delay" step="0.1" value="{{ settings.subtitle_delay }}">
-              </label>
-              <label class="check block-check">
-                <input type="checkbox" name="detect_disfluency" value="1" {{ 'checked' if settings.detect_disfluency else '' }}>
-                <span>检测卡壳、重复和结巴片段</span>
+                <span>字幕时间偏移（秒）</span>
+                <input type="number" name="subtitle_delay" step="0.01" value="{{ settings.subtitle_delay }}">
+                <small class="field-note">负数表示字幕提前出现；默认 -0.12 秒用于补偿语音识别时间戳的感知滞后。</small>
               </label>
             </div>
           </fieldset>
@@ -125,9 +193,118 @@
           </div>
         </form>
       </section>
+      <details class="surface task-surface developer-settings">
+        <summary><strong>开发与验收</strong><small>固定样本、AI 决策记录和自动质量门</small></summary>
+        <p class="field-note">这是内部质量工具，不影响创作者日常任务导航。</p>
+        <div class="submit-row compact-submit-row">
+          <a class="secondary-action small" href="/ai-lab">打开 AI 字幕实验室</a>
+          <a class="secondary-action small" href="/evaluation">打开本地质量验收</a>
+        </div>
+      </details>
     </main>
   </div>
   <script>
+    const businessTermsSource = document.getElementById("business-terms-source");
+    const businessTermsEditor = document.getElementById("business-terms-editor");
+    const businessTermInput = document.getElementById("business-term-input");
+    const businessTermAdd = document.getElementById("business-term-add");
+    const businessTermList = document.getElementById("business-term-list");
+    const businessTermCount = document.getElementById("business-term-count");
+    const businessTermEmpty = document.getElementById("business-term-empty");
+    const businessTermStatus = document.getElementById("business-term-status");
+
+    if (businessTermsSource && businessTermsEditor && businessTermInput && businessTermList) {
+      const normalizeTerm = (value) => String(value || "").trim().replace(/\s+/g, " ");
+      let businessTerms = businessTermsSource.value
+        .split(/[\r\n,，]+/)
+        .map(normalizeTerm)
+        .filter((term, index, terms) => term && terms.indexOf(term) === index);
+
+      const syncBusinessTerms = () => {
+        businessTermsSource.value = businessTerms.join("\n");
+      };
+
+      const renderBusinessTerms = () => {
+        businessTermList.replaceChildren();
+        businessTerms.forEach((term) => {
+          const item = document.createElement("li");
+          item.className = "term-chip";
+
+          const text = document.createElement("span");
+          text.textContent = term;
+
+          const remove = document.createElement("button");
+          remove.type = "button";
+          remove.className = "term-chip-remove";
+          remove.setAttribute("aria-label", `删除词语“${term}”`);
+          remove.textContent = "×";
+          remove.addEventListener("click", () => {
+            businessTerms = businessTerms.filter((item) => item !== term);
+            syncBusinessTerms();
+            renderBusinessTerms();
+            businessTermStatus.textContent = `已删除“${term}”`;
+            businessTermInput.focus();
+          });
+
+          item.append(text, remove);
+          businessTermList.append(item);
+        });
+        businessTermCount.textContent = `${businessTerms.length} 个词语`;
+        businessTermEmpty.hidden = businessTerms.length > 0;
+      };
+
+      const addBusinessTerms = (values) => {
+        let added = 0;
+        let lastError = "";
+        values.forEach((value) => {
+          const term = normalizeTerm(value);
+          if (!term) return;
+          if (term.length >= 10) {
+            lastError = `“${term}”超过 9 个字，请缩短后再添加`;
+            return;
+          }
+          if (businessTerms.includes(term)) {
+            lastError = `“${term}”已经存在`;
+            return;
+          }
+          businessTerms.push(term);
+          added += 1;
+        });
+        syncBusinessTerms();
+        renderBusinessTerms();
+        businessTermStatus.textContent = added
+          ? `已添加 ${added} 个词语`
+          : lastError;
+        if (added) businessTermInput.value = "";
+      };
+
+      businessTermAdd?.addEventListener("click", () => {
+        addBusinessTerms([businessTermInput.value]);
+        businessTermInput.focus();
+      });
+      businessTermInput.addEventListener("keydown", (event) => {
+        if (event.key === "Enter" && !event.isComposing) {
+          event.preventDefault();
+          addBusinessTerms([businessTermInput.value]);
+        }
+      });
+      businessTermInput.addEventListener("paste", (event) => {
+        const text = event.clipboardData?.getData("text") || "";
+        if (!/[\r\n,，]/.test(text)) return;
+        event.preventDefault();
+        addBusinessTerms(text.split(/[\r\n,，]+/));
+      });
+      businessTermInput.addEventListener("input", () => {
+        businessTermStatus.textContent = "";
+      });
+      businessTermsSource.form?.addEventListener("submit", syncBusinessTerms);
+
+      businessTermsSource.hidden = true;
+      businessTermsEditor.hidden = false;
+      syncBusinessTerms();
+      renderBusinessTerms();
+    }
+
     const testLlmButton = document.getElementById("test-llm-btn");
     const testLlmStatus = document.getElementById("test-llm-status");
     testLlmButton?.addEventListener("click", async () => {
@@ -137,7 +314,16 @@
         const response = await fetch("/api/settings/test-llm", {method: "POST"});
         const data = await response.json();
         if (!response.ok) throw new Error(data.detail || "连接失败");
-        testLlmStatus.textContent = data.message || "连接正常";
+        const describe = (label, result) => {
+          if (!result) return `${label}：未测试`;
+          return result.status === "ok"
+            ? `${label}：正常（${result.model}，${result.latency_ms}ms）`
+            : `${label}：失败（${result.model}，${result.error || "未知错误"}）`;
+        };
+        testLlmStatus.textContent = [
+          describe("Pro", data.pro),
+          describe("Flash", data.flash),
+        ].join("；");
       } catch (error) {
         testLlmStatus.textContent = error.message || "连接失败";
       } finally {

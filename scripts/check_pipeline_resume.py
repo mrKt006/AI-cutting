@@ -125,12 +125,13 @@ def main() -> int:
             print(first.stderr)
             return first.returncode
         artifacts = [
-            checkpoints / "artifacts" / "cut_no_subtitles.mp4",
             output / "恢复测试.mp4",
             output / "恢复测试-封面.jpg",
         ]
         if not all(path.is_file() for path in artifacts):
             raise AssertionError("first run did not create resumable artifacts")
+        if (work / "cut_no_subtitles.mp4").exists():
+            raise AssertionError("normal production run unexpectedly encoded editor source")
         mtimes = {path: path.stat().st_mtime_ns for path in artifacts}
         time.sleep(0.05)
         second = subprocess.run(command, cwd=ROOT, text=True, encoding="utf-8", errors="replace", capture_output=True, env=env)

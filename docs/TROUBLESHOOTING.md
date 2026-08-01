@@ -5,7 +5,7 @@
 1. 在项目目录运行 `python --version`，需要 Python 3.10 或更高版本。
 2. 运行 `python -m pip install -r requirements.txt`。
 3. 运行 `python scripts/check_all.py` 查看第一个失败项目。
-4. 如果 8000 端口被占用，一键脚本会自动尝试 8001-8009。
+4. 如果 AI-cutting 已经运行，一键脚本会直接打开现有页面；如果 8000 被其他程序占用，才会自动尝试 8001-8009。
 
 ## FFmpeg 或 FFprobe 不可用
 
@@ -20,7 +20,8 @@ ffprobe -version
 
 ## 火山识别失败
 
-- 确认设置页填写的是录音文件识别服务对应的 APP ID 和 Access Token。
+- 标准版 2.0 的资源 ID 为 `volc.seedasr.auc`。旧版控制台使用当前应用的 APP ID 和 Access Token；新版控制台使用 API Key。
+- 如果出现 `requested resource not granted`，先检查服务列表“服务开通”一列是否仍显示可点击的“开通”，并确认凭证属于开通该服务的同一个应用。
 - 确认服务已开通且仍有可用时长。
 - 代理环境下先确认终端可以访问 `openspeech.bytedance.com`。
 - 失败任务的技术日志不会显示完整 Token；具体 Python 调用栈保存在任务目录的 `debug_traceback_*.txt`。

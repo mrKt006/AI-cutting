@@ -1,5 +1,7 @@
 # LLM Smart Editing Plan
 
+> 历史方案，不代表当前生产链路。仅用于追溯实验结论。
+
 ## 1. 背景
 
 当前 AI-cutting 已经具备：

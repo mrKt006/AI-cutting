@@ -5,6 +5,7 @@ import os
 import sys
 import warnings
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest.mock import patch
 
@@ -17,11 +18,18 @@ sys.path.insert(0, str(ROOT))
 
 from web.app import (  # noqa: E402
     _aggregate_job_usage,
+    _attach_project_prosody,
     _build_job_zip,
+    _delete_job_directory,
+    _editor_analysis_fingerprint,
     _feedback_snapshot_hash,
     _inspect_uploaded_video,
     _item_usage,
     _prewarm_job_editor_assets,
+    _project_has_user_sentence_edits,
+    _prepare_editor_source_worker,
+    _public_editor_source_state,
+    _load_editor_segments,
     _write_training_feedback,
     app,
     recover_interrupted_jobs,
@@ -65,6 +73,40 @@ def main() -> int:
             return 1
     finally:
         os.environ["PATH"] = original_path
+
+    with tempfile.TemporaryDirectory(prefix="ai-cutting-editor-prosody-") as tmp:
+        prosody_job = Path(tmp) / "job"
+        prosody_source = prosody_job / "source.mp4"
+        prosody_source.parent.mkdir(parents=True)
+        prosody_source.write_bytes(b"fake-media")
+        prosody_tokens = [
+            {"id": "t1", "text": "这", "start": 0.0, "end": 0.2},
+            {"id": "t2", "text": "是", "start": 0.3, "end": 0.5},
+        ]
+        fake_boundaries = [
+            {
+                "after_token_id": "t1",
+                "before_token_id": "t2",
+                "prosody_score": 0.8,
+                "prosody_strength": "strong",
+            }
+        ]
+        with (
+            patch("web.app.extract_wav", side_effect=lambda _source, output: output.write_bytes(b"wav")),
+            patch("web.app.extract_prosody_boundaries", return_value=fake_boundaries),
+        ):
+            prosody = _attach_project_prosody(
+                prosody_job,
+                {"item_id": "001", "current_video": str(prosody_source)},
+                prosody_tokens,
+            )
+        if (
+            prosody.get("status") != "ok"
+            or prosody.get("medium_or_strong_count") != 1
+            or prosody_tokens[0].get("prosody_after", {}).get("prosody_strength") != "strong"
+        ):
+            print("Editor prosody attachment check failed.")
+            return 1
 
     from web.app import _sanitize_title_clips
 
@@ -189,6 +231,11 @@ def main() -> int:
             print("Training feedback edit-plan check failed.")
             return 1
 
+    health_response = client.get("/api/health")
+    if health_response.status_code != 200 or health_response.json() != {"service": "ai-cutting", "status": "ok"}:
+        print(f"Health endpoint check failed: {health_response.status_code} {health_response.text}")
+        return 1
+
     index_response = client.get("/")
     print(f"index page: {index_response.status_code}")
     index_required_fragments = ["FFmpeg", "火山", "开始处理", "内容标题", "封面标题", "逐字稿"]
@@ -227,6 +274,15 @@ def main() -> int:
     evaluation_response = client.get("/evaluation")
     if evaluation_response.status_code != 200 or "本地专业版验收" not in evaluation_response.text or "完成整条复核" not in evaluation_response.text:
         print("Evaluation page check failed.")
+        return 1
+    ai_lab_response = client.get("/ai-lab")
+    if (
+        ai_lab_response.status_code != 200
+        or "AI 字幕实验室" not in ai_lab_response.text
+        or "实验结果不会覆盖原任务" not in ai_lab_response.text
+        or "llm_api_key" in ai_lab_response.text
+    ):
+        print("AI subtitle lab page or credential isolation check failed.")
         return 1
 
     transcript_markdown = """# 测试文档
@@ -269,14 +325,20 @@ def main() -> int:
         temporary_jobs = Path(tmp) / "jobs"
         with (
             patch("web.app.JOBS_DIR", temporary_jobs),
-            patch("web.app._runtime_status", return_value={"ffmpeg_ready": True}),
+            patch(
+                "web.app._runtime_status",
+                return_value={"ffmpeg_ready": True, "llm_ready": True},
+            ),
             patch("web.app._inspect_uploaded_video", return_value={"duration": 1.0, "width": 1080, "height": 1920, "bytes": 10}),
             patch(
                 "web.app._load_settings",
                 return_value={
                     "volc_app_id": "test-app",
                     "volc_access_token": "test-token",
-                    "llm_enabled": False,
+                    "llm_base_url": "https://example.invalid/v1",
+                    "llm_api_key": "test-key",
+                    "llm_fast_model": "deepseek-v4-flash",
+                    "llm_reasoning_model": "deepseek-v4-pro",
                 },
             ),
             patch("web.app._run_job", return_value=None),
@@ -311,11 +373,21 @@ def main() -> int:
         second_transcript = transcript_markdown.replace("内容标题测试", "第二条内容").replace("第一行\n第二行", "第二条封面").replace("我们在广西做AI获客系统。", "第二条视频逐字稿。")
         with (
             patch("web.app.JOBS_DIR", temporary_jobs),
-            patch("web.app._runtime_status", return_value={"ffmpeg_ready": True}),
+            patch(
+                "web.app._runtime_status",
+                return_value={"ffmpeg_ready": True, "llm_ready": True},
+            ),
             patch("web.app._inspect_uploaded_video", return_value={"duration": 1.0, "width": 1080, "height": 1920, "bytes": 10}),
             patch(
                 "web.app._load_settings",
-                return_value={"volc_app_id": "test-app", "volc_access_token": "test-token", "llm_enabled": False},
+                return_value={
+                    "volc_app_id": "test-app",
+                    "volc_access_token": "test-token",
+                    "llm_base_url": "https://example.invalid/v1",
+                    "llm_api_key": "test-key",
+                    "llm_fast_model": "deepseek-v4-flash",
+                    "llm_reasoning_model": "deepseek-v4-pro",
+                },
             ),
             patch("web.app._run_job", return_value=None),
         ):
@@ -343,6 +415,50 @@ def main() -> int:
             or Path(multi_items[0]["transcript_path"]).read_text(encoding="utf-8") == Path(multi_items[1]["transcript_path"]).read_text(encoding="utf-8")
         ):
             print("Multi-video transcript mapping check failed.")
+            return 1
+
+        delete_job_dir = temporary_jobs / "delete-test"
+        delete_job_dir.mkdir(parents=True)
+        (delete_job_dir / "job.json").write_text(
+            json.dumps(
+                {"id": "delete-test", "status": "done", "params": {"title": "待删除任务"}},
+                ensure_ascii=False,
+            ),
+            encoding="utf-8",
+        )
+        (delete_job_dir / "generated.mp4").write_bytes(b"generated-output")
+        with patch("web.app.JOBS_DIR", temporary_jobs):
+            delete_list_response = client.get("/jobs")
+            delete_detail_response = client.get("/jobs/delete-test")
+            delete_response = client.post("/jobs/delete-test/delete", follow_redirects=False)
+        if (
+            delete_list_response.status_code != 200
+            or "永久删除这条任务及全部生成文件" not in delete_list_response.text
+            or delete_detail_response.status_code != 200
+            or "删除任务" not in delete_detail_response.text
+            or delete_response.status_code != 303
+            or delete_response.headers.get("location") != "/jobs"
+            or delete_job_dir.exists()
+        ):
+            print("Permanent job deletion check failed.")
+            return 1
+
+        active_delete_dir = temporary_jobs / "active-delete-test"
+        active_delete_dir.mkdir(parents=True)
+        (active_delete_dir / "job.json").write_text(
+            json.dumps({"id": "active-delete-test", "status": "running", "params": {"title": "处理中任务"}}, ensure_ascii=False),
+            encoding="utf-8",
+        )
+        with patch("web.app.JOBS_DIR", temporary_jobs):
+            active_delete_response = client.post("/jobs/active-delete-test/delete", follow_redirects=False)
+            try:
+                _delete_job_directory("../outside")
+            except Exception as exc:
+                unsafe_path_status = getattr(exc, "status_code", None)
+            else:
+                unsafe_path_status = None
+        if active_delete_response.status_code != 409 or not active_delete_dir.exists() or unsafe_path_status != 404:
+            print("Permanent job deletion safety check failed.")
             return 1
 
         pause_job_dir = temporary_jobs / "pause-test"
@@ -420,6 +536,14 @@ def main() -> int:
         zip_path = _build_job_zip(pause_job_dir, pack_retry_job["params"]["items"])
         if not zip_path.is_file() or zip_path.with_name(f".{zip_path.name}.tmp").exists():
             print("Atomic output package check failed.")
+            return 1
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            concurrent_packages = list(executor.map(
+                lambda _: _build_job_zip(pause_job_dir, pack_retry_job["params"]["items"]),
+                range(2),
+            ))
+        if not all(path.is_file() for path in concurrent_packages) or list(zip_path.parent.glob(f".{zip_path.name}.*.tmp")):
+            print("Concurrent output package check failed.")
             return 1
         usage_work = pause_job_dir / "work" / "001"
         usage_work.mkdir(parents=True, exist_ok=True)
@@ -502,6 +626,117 @@ def main() -> int:
             print("Editor proxy prewarm check failed.")
             return 1
 
+        editor_source_dir = temporary_jobs / "editor-source-test"
+        checkpoint_dir = editor_source_dir / "work" / "001" / "checkpoints"
+        checkpoint_dir.mkdir(parents=True)
+        (checkpoint_dir / "subtitle_layout.json").write_text(
+            json.dumps({"segments": [{"start": 0.0, "end": 1.0, "text": "AI最终断句", "tokens": []}]}, ensure_ascii=False),
+            encoding="utf-8",
+        )
+        (checkpoint_dir.parent / "volcengine_segments.json").write_text(
+            json.dumps([{"start": 0.0, "end": 1.0, "text": "ASR原始分段", "tokens": []}], ensure_ascii=False),
+            encoding="utf-8",
+        )
+        editor_segments = _load_editor_segments(editor_source_dir, {"id": "001", "output_dir": str(editor_source_dir / "output")})
+        stale_analysis = {"status": "failed", "pipeline_version": "holistic-markup-v1", "captions": []}
+        current_analysis = {
+            "status": "ok",
+            "pipeline_version": "holistic-markup-v1",
+            "prompt_version": "new",
+            "captions": [{"token_ids": ["t1"], "display_text": "正确字幕"}],
+        }
+        if (
+            not editor_segments
+            or editor_segments[0]["text"] != "AI最终断句"
+            or _editor_analysis_fingerprint(stale_analysis) == _editor_analysis_fingerprint(current_analysis)
+            or _project_has_user_sentence_edits({"sentences": [{"edited": False, "enabled": True}]})
+            or not _project_has_user_sentence_edits({"sentences": [{"edited": True, "enabled": True}]})
+        ):
+            print("Editor AI-result synchronization check failed.")
+            return 1
+
+        lazy_job_dir = temporary_jobs / "lazy-source-test"
+        lazy_input = lazy_job_dir / "input" / "source.mov"
+        lazy_work = lazy_job_dir / "work" / "001"
+        lazy_output = lazy_job_dir / "output" / "001"
+        lazy_input.parent.mkdir(parents=True)
+        lazy_work.mkdir(parents=True)
+        lazy_output.mkdir(parents=True)
+        lazy_input.write_bytes(b"source")
+        (lazy_work / "auto_edit_plan.json").write_text(
+            json.dumps(
+                {
+                    "version": 1,
+                    "signature": "lazy-test",
+                    "keep_segments": [
+                        {"start": 0.0, "end": 0.4},
+                        {"start": 0.6, "end": 1.0},
+                    ],
+                }
+            ),
+            encoding="utf-8",
+        )
+        (lazy_job_dir / "job.json").write_text(
+            json.dumps(
+                {
+                    "id": "lazy-source-test",
+                    "status": "done",
+                    "params": {
+                        "title": "测试",
+                        "items": [
+                            {
+                                "id": "001",
+                                "title": "测试",
+                                "video": str(lazy_input),
+                                "output_dir": str(lazy_output),
+                                "status": "done",
+                            }
+                        ],
+                    },
+                },
+                ensure_ascii=False,
+            ),
+            encoding="utf-8",
+        )
+
+        def fake_clean_render(_source, output, segments):
+            assert len(list(segments)) == 2
+            output.write_bytes(b"x" * 2048)
+            return {
+                "encoder": {"name": "test", "hardware": True},
+                "elapsed_seconds": 0.01,
+            }
+
+        with (
+            patch("web.app.JOBS_DIR", temporary_jobs),
+            patch(
+                "web.app.render_clean_editor_source",
+                side_effect=fake_clean_render,
+            ) as clean_render,
+            patch("web.app.media_duration", return_value=0.8),
+        ):
+            _prepare_editor_source_worker("lazy-source-test", "001")
+            lazy_state = _public_editor_source_state(
+                lazy_job_dir,
+                "001",
+            )
+            _prepare_editor_source_worker("lazy-source-test", "001")
+        lazy_project = json.loads(
+            (lazy_job_dir / "edit_project_001.json").read_text(
+                encoding="utf-8"
+            )
+        )
+        if (
+            lazy_state["status"] != "ready"
+            or clean_render.call_count != 1
+            or lazy_project.get("preview_source") != "clean-no-subtitles"
+            or not str(lazy_project.get("current_video") or "").endswith(
+                "cut_no_subtitles.mp4"
+            )
+        ):
+            print("Lazy editor source generation/cache check failed.")
+            return 1
+
         recover_jobs = Path(tmp) / "recover-jobs"
         cached_job_dir = recover_jobs / "cached-job"
         uncached_job_dir = recover_jobs / "uncached-job"
@@ -535,6 +770,10 @@ def main() -> int:
     missing = [fragment for fragment in jobs_required_fragments if fragment not in jobs_response.text]
     if jobs_response.status_code != 200 or missing:
         print(f"Jobs page check failed; missing: {', '.join(missing)}")
+        return 1
+    job_detail_response = client.get(f"/jobs/{job_id}")
+    if job_detail_response.status_code != 200 or "输出文件" not in job_detail_response.text:
+        print(f"Job detail page check failed: {job_detail_response.status_code}")
         return 1
     styles_response = client.get("/style-presets")
     style_fragments = ["内容标题", "在成片中显示内容标题", "仅开头显示", "精确预览失败，点击重试", "确定删除这个预设吗"]
@@ -584,6 +823,20 @@ def main() -> int:
             "bad cover preview json",
             "post",
             f"/api/jobs/{job_id}/cover-preview?item=001",
+            {"content": "{bad", "headers": {"content-type": "application/json"}},
+            400,
+        ),
+        (
+            "empty AI lab prompt",
+            "post",
+            "/api/ai-lab/run",
+            {"json": {"job_id": job_id, "item_id": "001", "prompt": ""}},
+            400,
+        ),
+        (
+            "bad AI lab json",
+            "post",
+            "/api/ai-lab/run",
             {"content": "{bad", "headers": {"content-type": "application/json"}},
             400,
         ),

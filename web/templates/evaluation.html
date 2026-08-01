@@ -24,17 +24,34 @@
 
     <main class="workspace evaluation-workspace">
       <div class="page-title evaluation-title">
-        <div><p class="section-kicker">Quality gate</p><h1>本地专业版验收</h1></div>
+        <div><p class="section-kicker">自动质量门</p><h1>本地专业版验收</h1></div>
         <span class="quality-gate {{ 'ready' if report.summary.fixed_set_ready and report.summary.quality_evidence_ready else 'pending' }}">
           {{ '达到样本门槛' if report.summary.fixed_set_ready and report.summary.quality_evidence_ready else '仍需真实样本' }}
         </span>
       </div>
 
       <section class="quality-metrics" aria-label="验收进度">
-        <article><span>不同源视频</span><strong>{{ report.summary.unique_eligible_sources }}<small>/20</small></strong></article>
-        <article><span>AI 决策记录</span><strong>{{ report.summary.items_with_ai_decisions }}<small>/20</small></strong></article>
-        <article><span>完成整条复核</span><strong>{{ report.summary.items_with_completed_review }}<small>/20</small></strong></article>
+        <article><span>不同源视频</span><strong>{{ report.summary.unique_eligible_sources }}<small>/{{ report.summary.fixed_set_target }}</small></strong></article>
+        <article><span>AI 决策记录</span><strong>{{ report.summary.items_with_ai_decisions }}<small>/{{ report.summary.fixed_set_target }}</small></strong></article>
+        <article><span>质量门通过</span><strong>{{ report.metrics.quality_gate_passed }}<small>/{{ report.summary.fixed_set_target }}</small></strong></article>
+        <article><span>完成整条复核</span><strong>{{ report.summary.items_with_completed_review }}<small>/{{ report.summary.fixed_set_target }}</small></strong></article>
+        <article><span>金标准审校</span><strong>{{ report.summary.reviewed_gold_samples }}<small>/{{ report.summary.fixed_set_target }}</small></strong></article>
         <article><span>恢复 AI 删除</span><strong>{{ report.metrics.restored_deletions }}<small>次</small></strong></article>
+      </section>
+
+      <section class="surface semantic-quality-summary" aria-labelledby="semantic-quality-title">
+        <div class="evaluation-list-head">
+          <strong id="semantic-quality-title">语义编辑发布门</strong>
+          <span>{{ '已通过固定集' if semantic_report.release_gate.passed else '未通过；AI 草稿不会计入人工金标准' }}</span>
+        </div>
+        <dl class="semantic-quality-metrics">
+          <div><dt>已审校金标准</dt><dd>{{ semantic_report.metrics.reviewed_samples }}/10</dd></div>
+          <div><dt>删除 precision</dt><dd>{{ '%.1f%%'|format(semantic_report.metrics.deletion_span_precision * 100) if semantic_report.metrics.deletion_span_precision is not none else '—' }}</dd></div>
+          <div><dt>删除 recall</dt><dd>{{ '%.1f%%'|format(semantic_report.metrics.deletion_span_recall * 100) if semantic_report.metrics.deletion_span_recall is not none else '—' }}</dd></div>
+          <div><dt>错误删除 token</dt><dd>{{ semantic_report.metrics.wrong_delete_tokens }}</dd></div>
+          <div><dt>关键名词错误</dt><dd>{{ semantic_report.metrics.critical_term_errors }}</dd></div>
+          <div><dt>无需修改发布</dt><dd>{{ semantic_report.metrics.publish_without_changes }}</dd></div>
+        </dl>
       </section>
 
       {% if report.gaps %}
@@ -59,7 +76,7 @@
             <span>{{ sample.job_id }}</span>
             <span class="evidence-state {{ 'done' if sample.has_ai_decisions else 'missing' }}">{{ '有' if sample.has_ai_decisions else '缺少' }}</span>
             <span class="evidence-state {{ 'done' if sample.has_completed_review else 'missing' }}">{{ '已完成' if sample.has_completed_review else ('已失效' if sample.review_status == 'needs_review' else '待复核') }}</span>
-            <a class="ghost-button small" href="/jobs/{{ sample.job_id }}/edit?item={{ sample.item_id }}">打开精修台</a>
+            <a class="ghost-button small" href="/jobs/{{ sample.job_id }}/edit?item={{ sample.item_id }}&review=1">研发复核</a>
           </div>
           {% endfor %}
         </div>

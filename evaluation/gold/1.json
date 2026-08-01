@@ -1,0 +1,7355 @@
+{
+  "version": 2,
+  "schema": "semantic-edit-gold-v2",
+  "source": "1.mp4",
+  "source_sha256": "f4f06b439e818c45218544919a007d34f65a5c42a43acbfef6e2ff070613934d",
+  "source_bytes": 152365383,
+  "status": "draft_pending_review",
+  "generated_at": "2026-07-19T12:58:18",
+  "transcript": {
+    "text": "你有没有发现今年有一批从来不敢出镜的老板生意反而做起来了不是他们突然变勇敢了是因为做获客视频这件事现在已经完全不需要老板亲自出镜了你只需要把你自己的产品信息你的工厂你的服务告诉aiai能直接用你的声音你的形象自动生成一批你的专属获客视频二十四小时帮你在线找客户每天批量发几十上百条每条视频左上角每条视频左下角挂上你的企业微信客户刷到以后不用截图不用扫码不用进主页点一下三秒钟直接跟你对话这才是今年获客效率最高的打法在广我们在广西做获客系统我们在广西做ai获客系统帮了好几十个中小企业的老板重塑了他们的获客体系我们有五个我们有个做五金加工的客户原来一个月接触不到十个客户循盘上了这套系统以后单条获客视频跑了四十多万的播放量左下角企业微信每天每天几十个精准进线每天几十个精准客资进来播放量从来不是重点重点是客户如果你也想搞清楚这套ai获客系统怎么跑通点左下角我的企业微信我详细给你拆",
+    "segments": [
+      {
+        "start": 2.0,
+        "end": 3.14,
+        "start_ms": 2000,
+        "end_ms": 3140,
+        "text": "你有没有发现",
+        "tokens": [
+          {
+            "id": "u0001-w0001",
+            "text": "你",
+            "original_text": "你",
+            "start": 2.0,
+            "end": 2.24,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0001-w0002",
+            "text": "有",
+            "original_text": "有",
+            "start": 2.24,
+            "end": 2.28,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0001-w0003",
+            "text": "没",
+            "original_text": "没",
+            "start": 2.28,
+            "end": 2.4,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0001-w0004",
+            "text": "有",
+            "original_text": "有",
+            "start": 2.4,
+            "end": 2.44,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0001-w0005",
+            "text": "发",
+            "original_text": "发",
+            "start": 2.44,
+            "end": 2.64,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0001-w0006",
+            "text": "现",
+            "original_text": "现",
+            "start": 2.64,
+            "end": 3.14,
+            "timing_source": "asr",
+            "edited": false
+          }
+        ]
+      },
+      {
+        "start": 3.28,
+        "end": 5.92,
+        "start_ms": 3280,
+        "end_ms": 5920,
+        "text": "今年有一批从来不敢出镜的老板",
+        "tokens": [
+          {
+            "id": "u0002-w0001",
+            "text": "今",
+            "original_text": "今",
+            "start": 3.28,
+            "end": 3.48,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0002-w0002",
+            "text": "年",
+            "original_text": "年",
+            "start": 3.48,
+            "end": 3.6,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0002-w0003",
+            "text": "有",
+            "original_text": "有",
+            "start": 3.6,
+            "end": 3.72,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0002-w0004",
+            "text": "一",
+            "original_text": "一",
+            "start": 3.72,
+            "end": 3.84,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0002-w0005",
+            "text": "批",
+            "original_text": "批",
+            "start": 3.84,
+            "end": 4.0,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0002-w0006",
+            "text": "从",
+            "original_text": "从",
+            "start": 4.08,
+            "end": 4.36,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0002-w0007",
+            "text": "来",
+            "original_text": "来",
+            "start": 4.36,
+            "end": 4.56,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0002-w0008",
+            "text": "不",
+            "original_text": "不",
+            "start": 4.56,
+            "end": 4.72,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0002-w0009",
+            "text": "敢",
+            "original_text": "敢",
+            "start": 4.72,
+            "end": 4.88,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0002-w0010",
+            "text": "出",
+            "original_text": "出",
+            "start": 4.88,
+            "end": 5.12,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0002-w0011",
+            "text": "镜",
+            "original_text": "镜",
+            "start": 5.12,
+            "end": 5.24,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0002-w0012",
+            "text": "的",
+            "original_text": "的",
+            "start": 5.24,
+            "end": 5.32,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0002-w0013",
+            "text": "老",
+            "original_text": "老",
+            "start": 5.32,
+            "end": 5.48,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0002-w0014",
+            "text": "板",
+            "original_text": "板",
+            "start": 5.48,
+            "end": 5.92,
+            "timing_source": "asr",
+            "edited": false
+          }
+        ]
+      },
+      {
+        "start": 5.92,
+        "end": 7.86,
+        "start_ms": 5920,
+        "end_ms": 7860,
+        "text": "生意反而做起来了",
+        "tokens": [
+          {
+            "id": "u0003-w0001",
+            "text": "生",
+            "original_text": "生",
+            "start": 5.92,
+            "end": 6.12,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0003-w0002",
+            "text": "意",
+            "original_text": "意",
+            "start": 6.12,
+            "end": 6.32,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0003-w0003",
+            "text": "反",
+            "original_text": "反",
+            "start": 6.52,
+            "end": 6.72,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0003-w0004",
+            "text": "而",
+            "original_text": "而",
+            "start": 6.72,
+            "end": 6.88,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0003-w0005",
+            "text": "做",
+            "original_text": "做",
+            "start": 6.92,
+            "end": 7.12,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0003-w0006",
+            "text": "起",
+            "original_text": "起",
+            "start": 7.16,
+            "end": 7.28,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0003-w0007",
+            "text": "来",
+            "original_text": "来",
+            "start": 7.28,
+            "end": 7.36,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0003-w0008",
+            "text": "了",
+            "original_text": "了",
+            "start": 7.36,
+            "end": 7.86,
+            "timing_source": "asr",
+            "edited": false
+          }
+        ]
+      },
+      {
+        "start": 7.88,
+        "end": 9.84,
+        "start_ms": 7880,
+        "end_ms": 9840,
+        "text": "不是他们突然变勇敢了",
+        "tokens": [
+          {
+            "id": "u0004-w0001",
+            "text": "不",
+            "original_text": "不",
+            "start": 7.88,
+            "end": 8.2,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0004-w0002",
+            "text": "是",
+            "original_text": "是",
+            "start": 8.2,
+            "end": 8.36,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0004-w0003",
+            "text": "他",
+            "original_text": "他",
+            "start": 8.36,
+            "end": 8.48,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0004-w0004",
+            "text": "们",
+            "original_text": "们",
+            "start": 8.48,
+            "end": 8.6,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0004-w0005",
+            "text": "突",
+            "original_text": "突",
+            "start": 8.6,
+            "end": 8.8,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0004-w0006",
+            "text": "然",
+            "original_text": "然",
+            "start": 8.8,
+            "end": 8.92,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0004-w0007",
+            "text": "变",
+            "original_text": "变",
+            "start": 8.92,
+            "end": 9.08,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0004-w0008",
+            "text": "勇",
+            "original_text": "勇",
+            "start": 9.12,
+            "end": 9.32,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0004-w0009",
+            "text": "敢",
+            "original_text": "敢",
+            "start": 9.36,
+            "end": 9.52,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0004-w0010",
+            "text": "了",
+            "original_text": "了",
+            "start": 9.52,
+            "end": 9.84,
+            "timing_source": "asr",
+            "edited": false
+          }
+        ]
+      },
+      {
+        "start": 9.84,
+        "end": 12.62,
+        "start_ms": 9840,
+        "end_ms": 12620,
+        "text": "是因为做获客视频这件事",
+        "tokens": [
+          {
+            "id": "u0005-w0001",
+            "text": "是",
+            "original_text": "是",
+            "start": 9.84,
+            "end": 10.0,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0005-w0002",
+            "text": "因",
+            "original_text": "因",
+            "start": 10.0,
+            "end": 10.12,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0005-w0003",
+            "text": "为",
+            "original_text": "为",
+            "start": 10.12,
+            "end": 10.32,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0005-w0004",
+            "text": "做",
+            "original_text": "做",
+            "start": 10.44,
+            "end": 10.68,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0005-w0005",
+            "text": "获",
+            "original_text": "获",
+            "start": 10.76,
+            "end": 11.04,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0005-w0006",
+            "text": "客",
+            "original_text": "客",
+            "start": 11.04,
+            "end": 11.28,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0005-w0007",
+            "text": "视",
+            "original_text": "视",
+            "start": 11.32,
+            "end": 11.56,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0005-w0008",
+            "text": "频",
+            "original_text": "频",
+            "start": 11.56,
+            "end": 11.76,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0005-w0009",
+            "text": "这",
+            "original_text": "这",
+            "start": 11.8,
+            "end": 11.92,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0005-w0010",
+            "text": "件",
+            "original_text": "件",
+            "start": 11.92,
+            "end": 12.08,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0005-w0011",
+            "text": "事",
+            "original_text": "事",
+            "start": 12.12,
+            "end": 12.62,
+            "timing_source": "asr",
+            "edited": false
+          }
+        ]
+      },
+      {
+        "start": 12.88,
+        "end": 13.2,
+        "start_ms": 12880,
+        "end_ms": 13200,
+        "text": "现在",
+        "tokens": [
+          {
+            "id": "u0006-w0001",
+            "text": "现",
+            "original_text": "现",
+            "start": 12.88,
+            "end": 13.08,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0006-w0002",
+            "text": "在",
+            "original_text": "在",
+            "start": 13.08,
+            "end": 13.2,
+            "timing_source": "asr",
+            "edited": false
+          }
+        ]
+      },
+      {
+        "start": 13.2,
+        "end": 16.3,
+        "start_ms": 13200,
+        "end_ms": 16300,
+        "text": "已经完全不需要老板亲自出镜了",
+        "tokens": [
+          {
+            "id": "u0007-w0001",
+            "text": "已",
+            "original_text": "已",
+            "start": 13.2,
+            "end": 13.32,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0007-w0002",
+            "text": "经",
+            "original_text": "经",
+            "start": 13.32,
+            "end": 13.44,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0007-w0003",
+            "text": "完",
+            "original_text": "完",
+            "start": 13.48,
+            "end": 13.72,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0007-w0004",
+            "text": "全",
+            "original_text": "全",
+            "start": 13.72,
+            "end": 14.0,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0007-w0005",
+            "text": "不",
+            "original_text": "不",
+            "start": 14.0,
+            "end": 14.2,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0007-w0006",
+            "text": "需",
+            "original_text": "需",
+            "start": 14.2,
+            "end": 14.32,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0007-w0007",
+            "text": "要",
+            "original_text": "要",
+            "start": 14.32,
+            "end": 14.48,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0007-w0008",
+            "text": "老",
+            "original_text": "老",
+            "start": 14.48,
+            "end": 14.68,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0007-w0009",
+            "text": "板",
+            "original_text": "板",
+            "start": 14.68,
+            "end": 14.84,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0007-w0010",
+            "text": "亲",
+            "original_text": "亲",
+            "start": 14.96,
+            "end": 15.2,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0007-w0011",
+            "text": "自",
+            "original_text": "自",
+            "start": 15.2,
+            "end": 15.44,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0007-w0012",
+            "text": "出",
+            "original_text": "出",
+            "start": 15.44,
+            "end": 15.64,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0007-w0013",
+            "text": "镜",
+            "original_text": "镜",
+            "start": 15.64,
+            "end": 15.8,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0007-w0014",
+            "text": "了",
+            "original_text": "了",
+            "start": 15.8,
+            "end": 16.3,
+            "timing_source": "asr",
+            "edited": false
+          }
+        ]
+      },
+      {
+        "start": 16.6,
+        "end": 18.64,
+        "start_ms": 16600,
+        "end_ms": 18640,
+        "text": "你只需要把你自己的产品信息",
+        "tokens": [
+          {
+            "id": "u0008-w0001",
+            "text": "你",
+            "original_text": "你",
+            "start": 16.6,
+            "end": 16.68,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0008-w0002",
+            "text": "只",
+            "original_text": "只",
+            "start": 16.68,
+            "end": 16.84,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0008-w0003",
+            "text": "需",
+            "original_text": "需",
+            "start": 16.84,
+            "end": 16.92,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0008-w0004",
+            "text": "要",
+            "original_text": "要",
+            "start": 16.92,
+            "end": 17.04,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0008-w0005",
+            "text": "把",
+            "original_text": "把",
+            "start": 17.04,
+            "end": 17.2,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0008-w0006",
+            "text": "你",
+            "original_text": "你",
+            "start": 17.2,
+            "end": 17.36,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0008-w0007",
+            "text": "自",
+            "original_text": "自",
+            "start": 17.36,
+            "end": 17.44,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0008-w0008",
+            "text": "己",
+            "original_text": "己",
+            "start": 17.44,
+            "end": 17.52,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0008-w0009",
+            "text": "的",
+            "original_text": "的",
+            "start": 17.52,
+            "end": 17.64,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0008-w0010",
+            "text": "产",
+            "original_text": "产",
+            "start": 17.64,
+            "end": 17.84,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0008-w0011",
+            "text": "品",
+            "original_text": "品",
+            "start": 17.84,
+            "end": 18.04,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0008-w0012",
+            "text": "信",
+            "original_text": "信",
+            "start": 18.08,
+            "end": 18.28,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0008-w0013",
+            "text": "息",
+            "original_text": "息",
+            "start": 18.28,
+            "end": 18.64,
+            "timing_source": "asr",
+            "edited": false
+          }
+        ]
+      },
+      {
+        "start": 18.64,
+        "end": 21.98,
+        "start_ms": 18640,
+        "end_ms": 21980,
+        "text": "你的工厂你的服务告诉ai",
+        "tokens": [
+          {
+            "id": "u0009-w0001",
+            "text": "你",
+            "original_text": "你",
+            "start": 18.64,
+            "end": 18.8,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0009-w0002",
+            "text": "的",
+            "original_text": "的",
+            "start": 18.8,
+            "end": 18.92,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0009-w0003",
+            "text": "工",
+            "original_text": "工",
+            "start": 18.92,
+            "end": 19.12,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0009-w0004",
+            "text": "厂",
+            "original_text": "厂",
+            "start": 19.12,
+            "end": 19.4,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0009-w0005",
+            "text": "你",
+            "original_text": "你",
+            "start": 19.6,
+            "end": 19.8,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0009-w0006",
+            "text": "的",
+            "original_text": "的",
+            "start": 19.8,
+            "end": 20.04,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0009-w0007",
+            "text": "服",
+            "original_text": "服",
+            "start": 20.44,
+            "end": 20.64,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0009-w0008",
+            "text": "务",
+            "original_text": "务",
+            "start": 20.64,
+            "end": 20.8,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0009-w0009",
+            "text": "告",
+            "original_text": "告",
+            "start": 20.96,
+            "end": 21.2,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0009-w0010",
+            "text": "诉",
+            "original_text": "诉",
+            "start": 21.2,
+            "end": 21.36,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0009-w0011",
+            "text": "ai",
+            "original_text": "ai",
+            "start": 21.36,
+            "end": 21.98,
+            "timing_source": "asr",
+            "edited": false
+          }
+        ]
+      },
+      {
+        "start": 22.04,
+        "end": 25.08,
+        "start_ms": 22040,
+        "end_ms": 25080,
+        "text": "ai能直接用你的声音你的形象",
+        "tokens": [
+          {
+            "id": "u0010-w0001",
+            "text": "ai",
+            "original_text": "ai",
+            "start": 22.04,
+            "end": 22.36,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0010-w0002",
+            "text": "能",
+            "original_text": "能",
+            "start": 22.4,
+            "end": 22.6,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0010-w0003",
+            "text": "直",
+            "original_text": "直",
+            "start": 22.6,
+            "end": 22.8,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0010-w0004",
+            "text": "接",
+            "original_text": "接",
+            "start": 22.8,
+            "end": 23.0,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0010-w0005",
+            "text": "用",
+            "original_text": "用",
+            "start": 23.0,
+            "end": 23.2,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0010-w0006",
+            "text": "你",
+            "original_text": "你",
+            "start": 23.2,
+            "end": 23.28,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0010-w0007",
+            "text": "的",
+            "original_text": "的",
+            "start": 23.28,
+            "end": 23.48,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0010-w0008",
+            "text": "声",
+            "original_text": "声",
+            "start": 23.48,
+            "end": 23.64,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0010-w0009",
+            "text": "音",
+            "original_text": "音",
+            "start": 23.64,
+            "end": 23.88,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0010-w0010",
+            "text": "你",
+            "original_text": "你",
+            "start": 24.04,
+            "end": 24.2,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0010-w0011",
+            "text": "的",
+            "original_text": "的",
+            "start": 24.2,
+            "end": 24.36,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0010-w0012",
+            "text": "形",
+            "original_text": "形",
+            "start": 24.36,
+            "end": 24.6,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0010-w0013",
+            "text": "象",
+            "original_text": "象",
+            "start": 24.6,
+            "end": 25.08,
+            "timing_source": "asr",
+            "edited": false
+          }
+        ]
+      },
+      {
+        "start": 25.08,
+        "end": 28.34,
+        "start_ms": 25080,
+        "end_ms": 28340,
+        "text": "自动生成一批你的专属获客视频",
+        "tokens": [
+          {
+            "id": "u0011-w0001",
+            "text": "自",
+            "original_text": "自",
+            "start": 25.08,
+            "end": 25.36,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0011-w0002",
+            "text": "动",
+            "original_text": "动",
+            "start": 25.36,
+            "end": 25.56,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0011-w0003",
+            "text": "生",
+            "original_text": "生",
+            "start": 25.6,
+            "end": 25.8,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0011-w0004",
+            "text": "成",
+            "original_text": "成",
+            "start": 25.8,
+            "end": 26.04,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0011-w0005",
+            "text": "一",
+            "original_text": "一",
+            "start": 26.08,
+            "end": 26.32,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0011-w0006",
+            "text": "批",
+            "original_text": "批",
+            "start": 26.32,
+            "end": 26.48,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0011-w0007",
+            "text": "你",
+            "original_text": "你",
+            "start": 26.52,
+            "end": 26.64,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0011-w0008",
+            "text": "的",
+            "original_text": "的",
+            "start": 26.64,
+            "end": 26.8,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0011-w0009",
+            "text": "专",
+            "original_text": "专",
+            "start": 26.84,
+            "end": 27.08,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0011-w0010",
+            "text": "属",
+            "original_text": "属",
+            "start": 27.16,
+            "end": 27.4,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0011-w0011",
+            "text": "获",
+            "original_text": "获",
+            "start": 27.44,
+            "end": 27.64,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0011-w0012",
+            "text": "客",
+            "original_text": "客",
+            "start": 27.64,
+            "end": 27.76,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0011-w0013",
+            "text": "视",
+            "original_text": "视",
+            "start": 27.76,
+            "end": 27.88,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0011-w0014",
+            "text": "频",
+            "original_text": "频",
+            "start": 27.88,
+            "end": 28.34,
+            "timing_source": "asr",
+            "edited": false
+          }
+        ]
+      },
+      {
+        "start": 28.56,
+        "end": 32.34,
+        "start_ms": 28560,
+        "end_ms": 32340,
+        "text": "二十四小时帮你在线找客户",
+        "tokens": [
+          {
+            "id": "u0012-w0001",
+            "text": "二",
+            "original_text": "二",
+            "start": 28.56,
+            "end": 28.88,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0012-w0002",
+            "text": "十",
+            "original_text": "十",
+            "start": 28.88,
+            "end": 29.16,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0012-w0003",
+            "text": "四",
+            "original_text": "四",
+            "start": 29.16,
+            "end": 29.44,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0012-w0004",
+            "text": "小",
+            "original_text": "小",
+            "start": 29.44,
+            "end": 29.64,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0012-w0005",
+            "text": "时",
+            "original_text": "时",
+            "start": 29.64,
+            "end": 29.92,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0012-w0006",
+            "text": "帮",
+            "original_text": "帮",
+            "start": 30.24,
+            "end": 30.44,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0012-w0007",
+            "text": "你",
+            "original_text": "你",
+            "start": 30.44,
+            "end": 30.64,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0012-w0008",
+            "text": "在",
+            "original_text": "在",
+            "start": 30.72,
+            "end": 31.0,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0012-w0009",
+            "text": "线",
+            "original_text": "线",
+            "start": 31.04,
+            "end": 31.32,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0012-w0010",
+            "text": "找",
+            "original_text": "找",
+            "start": 31.44,
+            "end": 31.64,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0012-w0011",
+            "text": "客",
+            "original_text": "客",
+            "start": 31.64,
+            "end": 31.84,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0012-w0012",
+            "text": "户",
+            "original_text": "户",
+            "start": 31.84,
+            "end": 32.34,
+            "timing_source": "asr",
+            "edited": false
+          }
+        ]
+      },
+      {
+        "start": 32.52,
+        "end": 35.1,
+        "start_ms": 32520,
+        "end_ms": 35100,
+        "text": "每天批量发几十上百条",
+        "tokens": [
+          {
+            "id": "u0013-w0001",
+            "text": "每",
+            "original_text": "每",
+            "start": 32.52,
+            "end": 32.8,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0013-w0002",
+            "text": "天",
+            "original_text": "天",
+            "start": 32.8,
+            "end": 33.0,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0013-w0003",
+            "text": "批",
+            "original_text": "批",
+            "start": 33.0,
+            "end": 33.12,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0013-w0004",
+            "text": "量",
+            "original_text": "量",
+            "start": 33.12,
+            "end": 33.28,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0013-w0005",
+            "text": "发",
+            "original_text": "发",
+            "start": 33.28,
+            "end": 33.52,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0013-w0006",
+            "text": "几",
+            "original_text": "几",
+            "start": 33.56,
+            "end": 33.76,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0013-w0007",
+            "text": "十",
+            "original_text": "十",
+            "start": 33.8,
+            "end": 34.04,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0013-w0008",
+            "text": "上",
+            "original_text": "上",
+            "start": 34.04,
+            "end": 34.28,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0013-w0009",
+            "text": "百",
+            "original_text": "百",
+            "start": 34.28,
+            "end": 34.56,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0013-w0010",
+            "text": "条",
+            "original_text": "条",
+            "start": 34.56,
+            "end": 35.1,
+            "timing_source": "asr",
+            "edited": false
+          }
+        ]
+      },
+      {
+        "start": 35.12,
+        "end": 36.74,
+        "start_ms": 35120,
+        "end_ms": 36740,
+        "text": "每条视频左上角",
+        "tokens": [
+          {
+            "id": "u0014-w0001",
+            "text": "每",
+            "original_text": "每",
+            "start": 35.12,
+            "end": 35.36,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0014-w0002",
+            "text": "条",
+            "original_text": "条",
+            "start": 35.36,
+            "end": 35.48,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0014-w0003",
+            "text": "视",
+            "original_text": "视",
+            "start": 35.48,
+            "end": 35.6,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0014-w0004",
+            "text": "频",
+            "original_text": "频",
+            "start": 35.6,
+            "end": 35.76,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0014-w0005",
+            "text": "左",
+            "original_text": "左",
+            "start": 35.8,
+            "end": 36.04,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0014-w0006",
+            "text": "上",
+            "original_text": "上",
+            "start": 36.04,
+            "end": 36.24,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0014-w0007",
+            "text": "角",
+            "original_text": "角",
+            "start": 36.24,
+            "end": 36.74,
+            "timing_source": "asr",
+            "edited": false
+          }
+        ]
+      },
+      {
+        "start": 37.96,
+        "end": 39.44,
+        "start_ms": 37960,
+        "end_ms": 39440,
+        "text": "每条视频左下角",
+        "tokens": [
+          {
+            "id": "u0015-w0001",
+            "text": "每",
+            "original_text": "每",
+            "start": 37.96,
+            "end": 38.16,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0015-w0002",
+            "text": "条",
+            "original_text": "条",
+            "start": 38.16,
+            "end": 38.32,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0015-w0003",
+            "text": "视",
+            "original_text": "视",
+            "start": 38.32,
+            "end": 38.44,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0015-w0004",
+            "text": "频",
+            "original_text": "频",
+            "start": 38.44,
+            "end": 38.6,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0015-w0005",
+            "text": "左",
+            "original_text": "左",
+            "start": 38.64,
+            "end": 38.84,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0015-w0006",
+            "text": "下",
+            "original_text": "下",
+            "start": 38.84,
+            "end": 39.04,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0015-w0007",
+            "text": "角",
+            "original_text": "角",
+            "start": 39.04,
+            "end": 39.44,
+            "timing_source": "asr",
+            "edited": false
+          }
+        ]
+      },
+      {
+        "start": 39.44,
+        "end": 41.14,
+        "start_ms": 39440,
+        "end_ms": 41140,
+        "text": "挂上你的企业微信",
+        "tokens": [
+          {
+            "id": "u0016-w0001",
+            "text": "挂",
+            "original_text": "挂",
+            "start": 39.44,
+            "end": 39.68,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0016-w0002",
+            "text": "上",
+            "original_text": "上",
+            "start": 39.68,
+            "end": 39.84,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0016-w0003",
+            "text": "你",
+            "original_text": "你",
+            "start": 39.84,
+            "end": 39.96,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0016-w0004",
+            "text": "的",
+            "original_text": "的",
+            "start": 39.96,
+            "end": 40.2,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0016-w0005",
+            "text": "企",
+            "original_text": "企",
+            "start": 40.28,
+            "end": 40.44,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0016-w0006",
+            "text": "业",
+            "original_text": "业",
+            "start": 40.44,
+            "end": 40.52,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0016-w0007",
+            "text": "微",
+            "original_text": "微",
+            "start": 40.52,
+            "end": 40.64,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0016-w0008",
+            "text": "信",
+            "original_text": "信",
+            "start": 40.64,
+            "end": 41.14,
+            "timing_source": "asr",
+            "edited": false
+          }
+        ]
+      },
+      {
+        "start": 41.36,
+        "end": 42.28,
+        "start_ms": 41360,
+        "end_ms": 42280,
+        "text": "客户刷到以后",
+        "tokens": [
+          {
+            "id": "u0017-w0001",
+            "text": "客",
+            "original_text": "客",
+            "start": 41.36,
+            "end": 41.6,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0017-w0002",
+            "text": "户",
+            "original_text": "户",
+            "start": 41.6,
+            "end": 41.68,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0017-w0003",
+            "text": "刷",
+            "original_text": "刷",
+            "start": 41.72,
+            "end": 41.92,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0017-w0004",
+            "text": "到",
+            "original_text": "到",
+            "start": 41.92,
+            "end": 42.08,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0017-w0005",
+            "text": "以",
+            "original_text": "以",
+            "start": 42.08,
+            "end": 42.16,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0017-w0006",
+            "text": "后",
+            "original_text": "后",
+            "start": 42.16,
+            "end": 42.28,
+            "timing_source": "asr",
+            "edited": false
+          }
+        ]
+      },
+      {
+        "start": 42.28,
+        "end": 43.12,
+        "start_ms": 42280,
+        "end_ms": 43120,
+        "text": "不用截图",
+        "tokens": [
+          {
+            "id": "u0018-w0001",
+            "text": "不",
+            "original_text": "不",
+            "start": 42.28,
+            "end": 42.48,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0018-w0002",
+            "text": "用",
+            "original_text": "用",
+            "start": 42.48,
+            "end": 42.64,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0018-w0003",
+            "text": "截",
+            "original_text": "截",
+            "start": 42.64,
+            "end": 42.8,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0018-w0004",
+            "text": "图",
+            "original_text": "图",
+            "start": 42.8,
+            "end": 43.12,
+            "timing_source": "asr",
+            "edited": false
+          }
+        ]
+      },
+      {
+        "start": 43.12,
+        "end": 44.08,
+        "start_ms": 43120,
+        "end_ms": 44080,
+        "text": "不用扫码",
+        "tokens": [
+          {
+            "id": "u0019-w0001",
+            "text": "不",
+            "original_text": "不",
+            "start": 43.12,
+            "end": 43.36,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0019-w0002",
+            "text": "用",
+            "original_text": "用",
+            "start": 43.36,
+            "end": 43.52,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0019-w0003",
+            "text": "扫",
+            "original_text": "扫",
+            "start": 43.56,
+            "end": 43.72,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0019-w0004",
+            "text": "码",
+            "original_text": "码",
+            "start": 43.72,
+            "end": 44.08,
+            "timing_source": "asr",
+            "edited": false
+          }
+        ]
+      },
+      {
+        "start": 44.08,
+        "end": 45.32,
+        "start_ms": 44080,
+        "end_ms": 45320,
+        "text": "不用进主页",
+        "tokens": [
+          {
+            "id": "u0020-w0001",
+            "text": "不",
+            "original_text": "不",
+            "start": 44.08,
+            "end": 44.32,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0020-w0002",
+            "text": "用",
+            "original_text": "用",
+            "start": 44.32,
+            "end": 44.52,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0020-w0003",
+            "text": "进",
+            "original_text": "进",
+            "start": 44.64,
+            "end": 44.8,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0020-w0004",
+            "text": "主",
+            "original_text": "主",
+            "start": 44.8,
+            "end": 44.92,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0020-w0005",
+            "text": "页",
+            "original_text": "页",
+            "start": 44.92,
+            "end": 45.32,
+            "timing_source": "asr",
+            "edited": false
+          }
+        ]
+      },
+      {
+        "start": 45.32,
+        "end": 48.18,
+        "start_ms": 45320,
+        "end_ms": 48180,
+        "text": "点一下三秒钟直接跟你对话",
+        "tokens": [
+          {
+            "id": "u0021-w0001",
+            "text": "点",
+            "original_text": "点",
+            "start": 45.32,
+            "end": 45.56,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0021-w0002",
+            "text": "一",
+            "original_text": "一",
+            "start": 45.56,
+            "end": 45.68,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0021-w0003",
+            "text": "下",
+            "original_text": "下",
+            "start": 45.68,
+            "end": 45.92,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0021-w0004",
+            "text": "三",
+            "original_text": "三",
+            "start": 46.04,
+            "end": 46.32,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0021-w0005",
+            "text": "秒",
+            "original_text": "秒",
+            "start": 46.32,
+            "end": 46.48,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0021-w0006",
+            "text": "钟",
+            "original_text": "钟",
+            "start": 46.52,
+            "end": 46.72,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0021-w0007",
+            "text": "直",
+            "original_text": "直",
+            "start": 46.8,
+            "end": 47.04,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0021-w0008",
+            "text": "接",
+            "original_text": "接",
+            "start": 47.04,
+            "end": 47.28,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0021-w0009",
+            "text": "跟",
+            "original_text": "跟",
+            "start": 47.28,
+            "end": 47.4,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0021-w0010",
+            "text": "你",
+            "original_text": "你",
+            "start": 47.4,
+            "end": 47.52,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0021-w0011",
+            "text": "对",
+            "original_text": "对",
+            "start": 47.52,
+            "end": 47.64,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0021-w0012",
+            "text": "话",
+            "original_text": "话",
+            "start": 47.64,
+            "end": 48.18,
+            "timing_source": "asr",
+            "edited": false
+          }
+        ]
+      },
+      {
+        "start": 48.28,
+        "end": 52.02,
+        "start_ms": 48280,
+        "end_ms": 52020,
+        "text": "这才是今年获客效率最高的打法",
+        "tokens": [
+          {
+            "id": "u0022-w0001",
+            "text": "这",
+            "original_text": "这",
+            "start": 48.28,
+            "end": 48.56,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0022-w0002",
+            "text": "才",
+            "original_text": "才",
+            "start": 48.56,
+            "end": 48.84,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0022-w0003",
+            "text": "是",
+            "original_text": "是",
+            "start": 48.84,
+            "end": 49.16,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0022-w0004",
+            "text": "今",
+            "original_text": "今",
+            "start": 49.2,
+            "end": 49.44,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0022-w0005",
+            "text": "年",
+            "original_text": "年",
+            "start": 49.48,
+            "end": 49.8,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0022-w0006",
+            "text": "获",
+            "original_text": "获",
+            "start": 50.04,
+            "end": 50.28,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0022-w0007",
+            "text": "客",
+            "original_text": "客",
+            "start": 50.28,
+            "end": 50.48,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0022-w0008",
+            "text": "效",
+            "original_text": "效",
+            "start": 50.48,
+            "end": 50.68,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0022-w0009",
+            "text": "率",
+            "original_text": "率",
+            "start": 50.68,
+            "end": 50.84,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0022-w0010",
+            "text": "最",
+            "original_text": "最",
+            "start": 50.88,
+            "end": 51.12,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0022-w0011",
+            "text": "高",
+            "original_text": "高",
+            "start": 51.12,
+            "end": 51.28,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0022-w0012",
+            "text": "的",
+            "original_text": "的",
+            "start": 51.28,
+            "end": 51.36,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0022-w0013",
+            "text": "打",
+            "original_text": "打",
+            "start": 51.36,
+            "end": 51.52,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0022-w0014",
+            "text": "法",
+            "original_text": "法",
+            "start": 51.52,
+            "end": 52.02,
+            "timing_source": "asr",
+            "edited": false
+          }
+        ]
+      },
+      {
+        "start": 52.36,
+        "end": 53.18,
+        "start_ms": 52360,
+        "end_ms": 53180,
+        "text": "在广",
+        "tokens": [
+          {
+            "id": "u0023-w0001",
+            "text": "在",
+            "original_text": "在",
+            "start": 52.36,
+            "end": 52.68,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0023-w0002",
+            "text": "广",
+            "original_text": "广",
+            "start": 52.68,
+            "end": 53.18,
+            "timing_source": "asr",
+            "edited": false
+          }
+        ]
+      },
+      {
+        "start": 54.2,
+        "end": 56.18,
+        "start_ms": 54200,
+        "end_ms": 56180,
+        "text": "我们在广西做获客系统",
+        "tokens": [
+          {
+            "id": "u0024-w0001",
+            "text": "我",
+            "original_text": "我",
+            "start": 54.2,
+            "end": 54.48,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0024-w0002",
+            "text": "们",
+            "original_text": "们",
+            "start": 54.48,
+            "end": 54.6,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0024-w0003",
+            "text": "在",
+            "original_text": "在",
+            "start": 54.6,
+            "end": 54.68,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0024-w0004",
+            "text": "广",
+            "original_text": "广",
+            "start": 54.68,
+            "end": 54.88,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0024-w0005",
+            "text": "西",
+            "original_text": "西",
+            "start": 54.88,
+            "end": 55.08,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0024-w0006",
+            "text": "做",
+            "original_text": "做",
+            "start": 55.12,
+            "end": 55.28,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0024-w0007",
+            "text": "获",
+            "original_text": "获",
+            "start": 55.36,
+            "end": 55.48,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0024-w0008",
+            "text": "客",
+            "original_text": "客",
+            "start": 55.48,
+            "end": 55.6,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0024-w0009",
+            "text": "系",
+            "original_text": "系",
+            "start": 55.6,
+            "end": 55.72,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0024-w0010",
+            "text": "统",
+            "original_text": "统",
+            "start": 55.72,
+            "end": 56.18,
+            "timing_source": "asr",
+            "edited": false
+          }
+        ]
+      },
+      {
+        "start": 56.76,
+        "end": 58.6,
+        "start_ms": 56760,
+        "end_ms": 58600,
+        "text": "我们在广西做ai获客系统",
+        "tokens": [
+          {
+            "id": "u0025-w0001",
+            "text": "我",
+            "original_text": "我",
+            "start": 56.76,
+            "end": 57.0,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0025-w0002",
+            "text": "们",
+            "original_text": "们",
+            "start": 57.0,
+            "end": 57.08,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0025-w0003",
+            "text": "在",
+            "original_text": "在",
+            "start": 57.08,
+            "end": 57.2,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0025-w0004",
+            "text": "广",
+            "original_text": "广",
+            "start": 57.2,
+            "end": 57.36,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0025-w0005",
+            "text": "西",
+            "original_text": "西",
+            "start": 57.4,
+            "end": 57.52,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0025-w0006",
+            "text": "做",
+            "original_text": "做",
+            "start": 57.52,
+            "end": 57.72,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0025-w0007",
+            "text": "ai",
+            "original_text": "ai",
+            "start": 57.76,
+            "end": 57.96,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0025-w0008",
+            "text": "获",
+            "original_text": "获",
+            "start": 58.0,
+            "end": 58.12,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0025-w0009",
+            "text": "客",
+            "original_text": "客",
+            "start": 58.12,
+            "end": 58.24,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0025-w0010",
+            "text": "系",
+            "original_text": "系",
+            "start": 58.24,
+            "end": 58.32,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0025-w0011",
+            "text": "统",
+            "original_text": "统",
+            "start": 58.36,
+            "end": 58.6,
+            "timing_source": "asr",
+            "edited": false
+          }
+        ]
+      },
+      {
+        "start": 58.6,
+        "end": 62.02,
+        "start_ms": 58600,
+        "end_ms": 62020,
+        "text": "帮了好几十个中小企业的老板",
+        "tokens": [
+          {
+            "id": "u0026-w0001",
+            "text": "帮",
+            "original_text": "帮",
+            "start": 58.6,
+            "end": 58.84,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0026-w0002",
+            "text": "了",
+            "original_text": "了",
+            "start": 58.84,
+            "end": 59.04,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0026-w0003",
+            "text": "好",
+            "original_text": "好",
+            "start": 59.08,
+            "end": 59.4,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0026-w0004",
+            "text": "几",
+            "original_text": "几",
+            "start": 59.44,
+            "end": 59.6,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0026-w0005",
+            "text": "十",
+            "original_text": "十",
+            "start": 59.64,
+            "end": 59.96,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0026-w0006",
+            "text": "个",
+            "original_text": "个",
+            "start": 59.96,
+            "end": 60.16,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0026-w0007",
+            "text": "中",
+            "original_text": "中",
+            "start": 60.16,
+            "end": 60.36,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0026-w0008",
+            "text": "小",
+            "original_text": "小",
+            "start": 60.36,
+            "end": 60.6,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0026-w0009",
+            "text": "企",
+            "original_text": "企",
+            "start": 60.68,
+            "end": 60.92,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0026-w0010",
+            "text": "业",
+            "original_text": "业",
+            "start": 60.92,
+            "end": 61.12,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0026-w0011",
+            "text": "的",
+            "original_text": "的",
+            "start": 61.12,
+            "end": 61.36,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0026-w0012",
+            "text": "老",
+            "original_text": "老",
+            "start": 61.4,
+            "end": 61.56,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0026-w0013",
+            "text": "板",
+            "original_text": "板",
+            "start": 61.56,
+            "end": 62.02,
+            "timing_source": "asr",
+            "edited": false
+          }
+        ]
+      },
+      {
+        "start": 62.16,
+        "end": 64.2,
+        "start_ms": 62160,
+        "end_ms": 64200,
+        "text": "重塑了他们的获客体系",
+        "tokens": [
+          {
+            "id": "u0027-w0001",
+            "text": "重",
+            "original_text": "重",
+            "start": 62.16,
+            "end": 62.4,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0027-w0002",
+            "text": "塑",
+            "original_text": "塑",
+            "start": 62.48,
+            "end": 62.64,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0027-w0003",
+            "text": "了",
+            "original_text": "了",
+            "start": 62.64,
+            "end": 62.8,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0027-w0004",
+            "text": "他",
+            "original_text": "他",
+            "start": 62.8,
+            "end": 62.96,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0027-w0005",
+            "text": "们",
+            "original_text": "们",
+            "start": 62.96,
+            "end": 63.0,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0027-w0006",
+            "text": "的",
+            "original_text": "的",
+            "start": 63.0,
+            "end": 63.24,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0027-w0007",
+            "text": "获",
+            "original_text": "获",
+            "start": 63.28,
+            "end": 63.4,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0027-w0008",
+            "text": "客",
+            "original_text": "客",
+            "start": 63.4,
+            "end": 63.56,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0027-w0009",
+            "text": "体",
+            "original_text": "体",
+            "start": 63.56,
+            "end": 63.72,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0027-w0010",
+            "text": "系",
+            "original_text": "系",
+            "start": 63.72,
+            "end": 64.2,
+            "timing_source": "asr",
+            "edited": false
+          }
+        ]
+      },
+      {
+        "start": 64.2,
+        "end": 65.62,
+        "start_ms": 64200,
+        "end_ms": 65620,
+        "text": "我们有五个",
+        "tokens": [
+          {
+            "id": "u0028-w0001",
+            "text": "我",
+            "original_text": "我",
+            "start": 64.2,
+            "end": 64.48,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0028-w0002",
+            "text": "们",
+            "original_text": "们",
+            "start": 64.48,
+            "end": 64.56,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0028-w0003",
+            "text": "有",
+            "original_text": "有",
+            "start": 64.56,
+            "end": 64.76,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0028-w0004",
+            "text": "五",
+            "original_text": "五",
+            "start": 64.76,
+            "end": 65.08,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0028-w0005",
+            "text": "个",
+            "original_text": "个",
+            "start": 65.08,
+            "end": 65.62,
+            "timing_source": "asr",
+            "edited": false
+          }
+        ]
+      },
+      {
+        "start": 66.0,
+        "end": 68.46,
+        "start_ms": 66000,
+        "end_ms": 68460,
+        "text": "我们有个做五金加工的客户",
+        "tokens": [
+          {
+            "id": "u0029-w0001",
+            "text": "我",
+            "original_text": "我",
+            "start": 66.0,
+            "end": 66.08,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0029-w0002",
+            "text": "们",
+            "original_text": "们",
+            "start": 66.08,
+            "end": 66.2,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0029-w0003",
+            "text": "有",
+            "original_text": "有",
+            "start": 66.2,
+            "end": 66.36,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0029-w0004",
+            "text": "个",
+            "original_text": "个",
+            "start": 66.36,
+            "end": 66.48,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0029-w0005",
+            "text": "做",
+            "original_text": "做",
+            "start": 66.48,
+            "end": 66.68,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0029-w0006",
+            "text": "五",
+            "original_text": "五",
+            "start": 66.72,
+            "end": 66.96,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0029-w0007",
+            "text": "金",
+            "original_text": "金",
+            "start": 66.96,
+            "end": 67.16,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0029-w0008",
+            "text": "加",
+            "original_text": "加",
+            "start": 67.16,
+            "end": 67.4,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0029-w0009",
+            "text": "工",
+            "original_text": "工",
+            "start": 67.4,
+            "end": 67.56,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0029-w0010",
+            "text": "的",
+            "original_text": "的",
+            "start": 67.56,
+            "end": 67.76,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0029-w0011",
+            "text": "客",
+            "original_text": "客",
+            "start": 67.76,
+            "end": 67.92,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0029-w0012",
+            "text": "户",
+            "original_text": "户",
+            "start": 67.92,
+            "end": 68.46,
+            "timing_source": "asr",
+            "edited": false
+          }
+        ]
+      },
+      {
+        "start": 68.6,
+        "end": 70.88,
+        "start_ms": 68600,
+        "end_ms": 70880,
+        "text": "原来一个月接触不到十个客户",
+        "tokens": [
+          {
+            "id": "u0030-w0001",
+            "text": "原",
+            "original_text": "原",
+            "start": 68.6,
+            "end": 68.84,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0030-w0002",
+            "text": "来",
+            "original_text": "来",
+            "start": 68.84,
+            "end": 69.0,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0030-w0003",
+            "text": "一",
+            "original_text": "一",
+            "start": 69.0,
+            "end": 69.12,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0030-w0004",
+            "text": "个",
+            "original_text": "个",
+            "start": 69.12,
+            "end": 69.2,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0030-w0005",
+            "text": "月",
+            "original_text": "月",
+            "start": 69.2,
+            "end": 69.48,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0030-w0006",
+            "text": "接",
+            "original_text": "接",
+            "start": 69.52,
+            "end": 69.68,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0030-w0007",
+            "text": "触",
+            "original_text": "触",
+            "start": 69.68,
+            "end": 69.84,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0030-w0008",
+            "text": "不",
+            "original_text": "不",
+            "start": 69.84,
+            "end": 69.92,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0030-w0009",
+            "text": "到",
+            "original_text": "到",
+            "start": 69.92,
+            "end": 70.08,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0030-w0010",
+            "text": "十",
+            "original_text": "十",
+            "start": 70.08,
+            "end": 70.32,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0030-w0011",
+            "text": "个",
+            "original_text": "个",
+            "start": 70.32,
+            "end": 70.44,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0030-w0012",
+            "text": "客",
+            "original_text": "客",
+            "start": 70.44,
+            "end": 70.6,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0030-w0013",
+            "text": "户",
+            "original_text": "户",
+            "start": 70.6,
+            "end": 70.88,
+            "timing_source": "asr",
+            "edited": false
+          }
+        ]
+      },
+      {
+        "start": 70.88,
+        "end": 73.46,
+        "start_ms": 70880,
+        "end_ms": 73460,
+        "text": "循盘上了这套系统以后",
+        "tokens": [
+          {
+            "id": "u0031-w0001",
+            "text": "循",
+            "original_text": "循",
+            "start": 70.88,
+            "end": 71.08,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0031-w0002",
+            "text": "盘",
+            "original_text": "盘",
+            "start": 71.08,
+            "end": 71.32,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0031-w0003",
+            "text": "上",
+            "original_text": "上",
+            "start": 71.92,
+            "end": 72.16,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0031-w0004",
+            "text": "了",
+            "original_text": "了",
+            "start": 72.16,
+            "end": 72.24,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0031-w0005",
+            "text": "这",
+            "original_text": "这",
+            "start": 72.24,
+            "end": 72.36,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0031-w0006",
+            "text": "套",
+            "original_text": "套",
+            "start": 72.36,
+            "end": 72.48,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0031-w0007",
+            "text": "系",
+            "original_text": "系",
+            "start": 72.48,
+            "end": 72.64,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0031-w0008",
+            "text": "统",
+            "original_text": "统",
+            "start": 72.64,
+            "end": 72.8,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0031-w0009",
+            "text": "以",
+            "original_text": "以",
+            "start": 72.8,
+            "end": 72.96,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0031-w0010",
+            "text": "后",
+            "original_text": "后",
+            "start": 72.96,
+            "end": 73.46,
+            "timing_source": "asr",
+            "edited": false
+          }
+        ]
+      },
+      {
+        "start": 73.76,
+        "end": 75.2,
+        "start_ms": 73760,
+        "end_ms": 75200,
+        "text": "单条获客视频",
+        "tokens": [
+          {
+            "id": "u0032-w0001",
+            "text": "单",
+            "original_text": "单",
+            "start": 73.76,
+            "end": 74.0,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0032-w0002",
+            "text": "条",
+            "original_text": "条",
+            "start": 74.08,
+            "end": 74.32,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0032-w0003",
+            "text": "获",
+            "original_text": "获",
+            "start": 74.4,
+            "end": 74.64,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0032-w0004",
+            "text": "客",
+            "original_text": "客",
+            "start": 74.64,
+            "end": 74.8,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0032-w0005",
+            "text": "视",
+            "original_text": "视",
+            "start": 74.8,
+            "end": 74.96,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0032-w0006",
+            "text": "频",
+            "original_text": "频",
+            "start": 74.96,
+            "end": 75.2,
+            "timing_source": "asr",
+            "edited": false
+          }
+        ]
+      },
+      {
+        "start": 75.2,
+        "end": 76.86,
+        "start_ms": 75200,
+        "end_ms": 76860,
+        "text": "跑了四十多万的播放量",
+        "tokens": [
+          {
+            "id": "u0033-w0001",
+            "text": "跑",
+            "original_text": "跑",
+            "start": 75.2,
+            "end": 75.4,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0033-w0002",
+            "text": "了",
+            "original_text": "了",
+            "start": 75.4,
+            "end": 75.56,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0033-w0003",
+            "text": "四",
+            "original_text": "四",
+            "start": 75.56,
+            "end": 75.76,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0033-w0004",
+            "text": "十",
+            "original_text": "十",
+            "start": 75.76,
+            "end": 75.88,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0033-w0005",
+            "text": "多",
+            "original_text": "多",
+            "start": 75.88,
+            "end": 75.96,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0033-w0006",
+            "text": "万",
+            "original_text": "万",
+            "start": 75.96,
+            "end": 76.08,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0033-w0007",
+            "text": "的",
+            "original_text": "的",
+            "start": 76.08,
+            "end": 76.16,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0033-w0008",
+            "text": "播",
+            "original_text": "播",
+            "start": 76.16,
+            "end": 76.24,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0033-w0009",
+            "text": "放",
+            "original_text": "放",
+            "start": 76.24,
+            "end": 76.36,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0033-w0010",
+            "text": "量",
+            "original_text": "量",
+            "start": 76.36,
+            "end": 76.86,
+            "timing_source": "asr",
+            "edited": false
+          }
+        ]
+      },
+      {
+        "start": 77.12,
+        "end": 79.42,
+        "start_ms": 77120,
+        "end_ms": 79420,
+        "text": "左下角企业微信每天",
+        "tokens": [
+          {
+            "id": "u0034-w0001",
+            "text": "左",
+            "original_text": "左",
+            "start": 77.12,
+            "end": 77.32,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0034-w0002",
+            "text": "下",
+            "original_text": "下",
+            "start": 77.32,
+            "end": 77.52,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0034-w0003",
+            "text": "角",
+            "original_text": "角",
+            "start": 77.52,
+            "end": 77.68,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0034-w0004",
+            "text": "企",
+            "original_text": "企",
+            "start": 77.68,
+            "end": 77.84,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0034-w0005",
+            "text": "业",
+            "original_text": "业",
+            "start": 77.84,
+            "end": 77.88,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0034-w0006",
+            "text": "微",
+            "original_text": "微",
+            "start": 77.88,
+            "end": 78.04,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0034-w0007",
+            "text": "信",
+            "original_text": "信",
+            "start": 78.04,
+            "end": 78.2,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0034-w0008",
+            "text": "每",
+            "original_text": "每",
+            "start": 78.48,
+            "end": 78.84,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0034-w0009",
+            "text": "天",
+            "original_text": "天",
+            "start": 78.84,
+            "end": 79.42,
+            "timing_source": "asr",
+            "edited": false
+          }
+        ]
+      },
+      {
+        "start": 82.28,
+        "end": 85.34,
+        "start_ms": 82280,
+        "end_ms": 85340,
+        "text": "每天几十个精准进线",
+        "tokens": [
+          {
+            "id": "u0035-w0001",
+            "text": "每",
+            "original_text": "每",
+            "start": 82.28,
+            "end": 82.56,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0035-w0002",
+            "text": "天",
+            "original_text": "天",
+            "start": 82.56,
+            "end": 82.84,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0035-w0003",
+            "text": "几",
+            "original_text": "几",
+            "start": 83.0,
+            "end": 83.24,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0035-w0004",
+            "text": "十",
+            "original_text": "十",
+            "start": 83.24,
+            "end": 83.48,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0035-w0005",
+            "text": "个",
+            "original_text": "个",
+            "start": 83.48,
+            "end": 83.72,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0035-w0006",
+            "text": "精",
+            "original_text": "精",
+            "start": 83.92,
+            "end": 84.16,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0035-w0007",
+            "text": "准",
+            "original_text": "准",
+            "start": 84.28,
+            "end": 84.48,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0035-w0008",
+            "text": "进",
+            "original_text": "进",
+            "start": 84.52,
+            "end": 84.76,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0035-w0009",
+            "text": "线",
+            "original_text": "线",
+            "start": 84.76,
+            "end": 85.34,
+            "timing_source": "asr",
+            "edited": false
+          }
+        ]
+      },
+      {
+        "start": 86.72,
+        "end": 89.14,
+        "start_ms": 86720,
+        "end_ms": 89140,
+        "text": "每天几十个精准客资进来",
+        "tokens": [
+          {
+            "id": "u0036-w0001",
+            "text": "每",
+            "original_text": "每",
+            "start": 86.72,
+            "end": 86.96,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0036-w0002",
+            "text": "天",
+            "original_text": "天",
+            "start": 86.96,
+            "end": 87.16,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0036-w0003",
+            "text": "几",
+            "original_text": "几",
+            "start": 87.2,
+            "end": 87.4,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0036-w0004",
+            "text": "十",
+            "original_text": "十",
+            "start": 87.44,
+            "end": 87.68,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0036-w0005",
+            "text": "个",
+            "original_text": "个",
+            "start": 87.68,
+            "end": 87.88,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0036-w0006",
+            "text": "精",
+            "original_text": "精",
+            "start": 87.88,
+            "end": 88.0,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0036-w0007",
+            "text": "准",
+            "original_text": "准",
+            "start": 88.0,
+            "end": 88.16,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0036-w0008",
+            "text": "客",
+            "original_text": "客",
+            "start": 88.16,
+            "end": 88.32,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0036-w0009",
+            "text": "资",
+            "original_text": "资",
+            "start": 88.32,
+            "end": 88.52,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0036-w0010",
+            "text": "进",
+            "original_text": "进",
+            "start": 88.52,
+            "end": 88.64,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0036-w0011",
+            "text": "来",
+            "original_text": "来",
+            "start": 88.64,
+            "end": 89.14,
+            "timing_source": "asr",
+            "edited": false
+          }
+        ]
+      },
+      {
+        "start": 89.2,
+        "end": 91.24,
+        "start_ms": 89200,
+        "end_ms": 91240,
+        "text": "播放量从来不是重点",
+        "tokens": [
+          {
+            "id": "u0037-w0001",
+            "text": "播",
+            "original_text": "播",
+            "start": 89.2,
+            "end": 89.4,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0037-w0002",
+            "text": "放",
+            "original_text": "放",
+            "start": 89.4,
+            "end": 89.56,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0037-w0003",
+            "text": "量",
+            "original_text": "量",
+            "start": 89.56,
+            "end": 89.8,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0037-w0004",
+            "text": "从",
+            "original_text": "从",
+            "start": 89.84,
+            "end": 90.08,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0037-w0005",
+            "text": "来",
+            "original_text": "来",
+            "start": 90.08,
+            "end": 90.24,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0037-w0006",
+            "text": "不",
+            "original_text": "不",
+            "start": 90.24,
+            "end": 90.4,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0037-w0007",
+            "text": "是",
+            "original_text": "是",
+            "start": 90.4,
+            "end": 90.52,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0037-w0008",
+            "text": "重",
+            "original_text": "重",
+            "start": 90.52,
+            "end": 90.72,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0037-w0009",
+            "text": "点",
+            "original_text": "点",
+            "start": 90.76,
+            "end": 91.24,
+            "timing_source": "asr",
+            "edited": false
+          }
+        ]
+      },
+      {
+        "start": 91.24,
+        "end": 92.52,
+        "start_ms": 91240,
+        "end_ms": 92520,
+        "text": "重点是客户",
+        "tokens": [
+          {
+            "id": "u0038-w0001",
+            "text": "重",
+            "original_text": "重",
+            "start": 91.24,
+            "end": 91.44,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0038-w0002",
+            "text": "点",
+            "original_text": "点",
+            "start": 91.44,
+            "end": 91.64,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0038-w0003",
+            "text": "是",
+            "original_text": "是",
+            "start": 91.68,
+            "end": 91.88,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0038-w0004",
+            "text": "客",
+            "original_text": "客",
+            "start": 91.88,
+            "end": 92.04,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0038-w0005",
+            "text": "户",
+            "original_text": "户",
+            "start": 92.04,
+            "end": 92.52,
+            "timing_source": "asr",
+            "edited": false
+          }
+        ]
+      },
+      {
+        "start": 92.52,
+        "end": 93.96,
+        "start_ms": 92520,
+        "end_ms": 93960,
+        "text": "如果你也想搞清楚",
+        "tokens": [
+          {
+            "id": "u0039-w0001",
+            "text": "如",
+            "original_text": "如",
+            "start": 92.52,
+            "end": 92.72,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0039-w0002",
+            "text": "果",
+            "original_text": "果",
+            "start": 92.72,
+            "end": 92.84,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0039-w0003",
+            "text": "你",
+            "original_text": "你",
+            "start": 92.84,
+            "end": 93.0,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0039-w0004",
+            "text": "也",
+            "original_text": "也",
+            "start": 93.0,
+            "end": 93.08,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0039-w0005",
+            "text": "想",
+            "original_text": "想",
+            "start": 93.08,
+            "end": 93.28,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0039-w0006",
+            "text": "搞",
+            "original_text": "搞",
+            "start": 93.28,
+            "end": 93.48,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0039-w0007",
+            "text": "清",
+            "original_text": "清",
+            "start": 93.56,
+            "end": 93.76,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0039-w0008",
+            "text": "楚",
+            "original_text": "楚",
+            "start": 93.76,
+            "end": 93.96,
+            "timing_source": "asr",
+            "edited": false
+          }
+        ]
+      },
+      {
+        "start": 93.96,
+        "end": 96.58,
+        "start_ms": 93960,
+        "end_ms": 96580,
+        "text": "这套ai获客系统怎么跑通",
+        "tokens": [
+          {
+            "id": "u0040-w0001",
+            "text": "这",
+            "original_text": "这",
+            "start": 93.96,
+            "end": 94.12,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0040-w0002",
+            "text": "套",
+            "original_text": "套",
+            "start": 94.12,
+            "end": 94.32,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0040-w0003",
+            "text": "ai",
+            "original_text": "ai",
+            "start": 94.36,
+            "end": 94.76,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0040-w0004",
+            "text": "获",
+            "original_text": "获",
+            "start": 94.84,
+            "end": 95.04,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0040-w0005",
+            "text": "客",
+            "original_text": "客",
+            "start": 95.04,
+            "end": 95.2,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0040-w0006",
+            "text": "系",
+            "original_text": "系",
+            "start": 95.24,
+            "end": 95.4,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0040-w0007",
+            "text": "统",
+            "original_text": "统",
+            "start": 95.4,
+            "end": 95.56,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0040-w0008",
+            "text": "怎",
+            "original_text": "怎",
+            "start": 95.68,
+            "end": 95.8,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0040-w0009",
+            "text": "么",
+            "original_text": "么",
+            "start": 95.8,
+            "end": 95.92,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0040-w0010",
+            "text": "跑",
+            "original_text": "跑",
+            "start": 95.92,
+            "end": 96.08,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0040-w0011",
+            "text": "通",
+            "original_text": "通",
+            "start": 96.08,
+            "end": 96.58,
+            "timing_source": "asr",
+            "edited": false
+          }
+        ]
+      },
+      {
+        "start": 97.04,
+        "end": 98.74,
+        "start_ms": 97040,
+        "end_ms": 98740,
+        "text": "点左下角我的企业微信",
+        "tokens": [
+          {
+            "id": "u0041-w0001",
+            "text": "点",
+            "original_text": "点",
+            "start": 97.04,
+            "end": 97.28,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0041-w0002",
+            "text": "左",
+            "original_text": "左",
+            "start": 97.28,
+            "end": 97.44,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0041-w0003",
+            "text": "下",
+            "original_text": "下",
+            "start": 97.44,
+            "end": 97.6,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0041-w0004",
+            "text": "角",
+            "original_text": "角",
+            "start": 97.6,
+            "end": 97.72,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0041-w0005",
+            "text": "我",
+            "original_text": "我",
+            "start": 97.72,
+            "end": 97.84,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0041-w0006",
+            "text": "的",
+            "original_text": "的",
+            "start": 97.84,
+            "end": 97.96,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0041-w0007",
+            "text": "企",
+            "original_text": "企",
+            "start": 97.96,
+            "end": 98.08,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0041-w0008",
+            "text": "业",
+            "original_text": "业",
+            "start": 98.08,
+            "end": 98.12,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0041-w0009",
+            "text": "微",
+            "original_text": "微",
+            "start": 98.12,
+            "end": 98.24,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0041-w0010",
+            "text": "信",
+            "original_text": "信",
+            "start": 98.24,
+            "end": 98.74,
+            "timing_source": "asr",
+            "edited": false
+          }
+        ]
+      },
+      {
+        "start": 98.84,
+        "end": 100.42,
+        "start_ms": 98840,
+        "end_ms": 100420,
+        "text": "我详细给你拆",
+        "tokens": [
+          {
+            "id": "u0042-w0001",
+            "text": "我",
+            "original_text": "我",
+            "start": 98.84,
+            "end": 99.2,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0042-w0002",
+            "text": "详",
+            "original_text": "详",
+            "start": 99.2,
+            "end": 99.44,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0042-w0003",
+            "text": "细",
+            "original_text": "细",
+            "start": 99.44,
+            "end": 99.6,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0042-w0004",
+            "text": "给",
+            "original_text": "给",
+            "start": 99.6,
+            "end": 99.76,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0042-w0005",
+            "text": "你",
+            "original_text": "你",
+            "start": 99.76,
+            "end": 99.88,
+            "timing_source": "asr",
+            "edited": false
+          },
+          {
+            "id": "u0042-w0006",
+            "text": "拆",
+            "original_text": "拆",
+            "start": 99.88,
+            "end": 100.42,
+            "timing_source": "asr",
+            "edited": false
+          }
+        ]
+      }
+    ],
+    "tokens": [
+      {
+        "id": "u0001-w0001",
+        "text": "你",
+        "original_text": "你",
+        "start": 2.0,
+        "end": 2.24,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0001-w0002",
+        "text": "有",
+        "original_text": "有",
+        "start": 2.24,
+        "end": 2.28,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0001-w0003",
+        "text": "没",
+        "original_text": "没",
+        "start": 2.28,
+        "end": 2.4,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0001-w0004",
+        "text": "有",
+        "original_text": "有",
+        "start": 2.4,
+        "end": 2.44,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0001-w0005",
+        "text": "发",
+        "original_text": "发",
+        "start": 2.44,
+        "end": 2.64,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0001-w0006",
+        "text": "现",
+        "original_text": "现",
+        "start": 2.64,
+        "end": 3.14,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0002-w0001",
+        "text": "今",
+        "original_text": "今",
+        "start": 3.28,
+        "end": 3.48,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0002-w0002",
+        "text": "年",
+        "original_text": "年",
+        "start": 3.48,
+        "end": 3.6,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0002-w0003",
+        "text": "有",
+        "original_text": "有",
+        "start": 3.6,
+        "end": 3.72,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0002-w0004",
+        "text": "一",
+        "original_text": "一",
+        "start": 3.72,
+        "end": 3.84,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0002-w0005",
+        "text": "批",
+        "original_text": "批",
+        "start": 3.84,
+        "end": 4.0,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0002-w0006",
+        "text": "从",
+        "original_text": "从",
+        "start": 4.08,
+        "end": 4.36,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0002-w0007",
+        "text": "来",
+        "original_text": "来",
+        "start": 4.36,
+        "end": 4.56,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0002-w0008",
+        "text": "不",
+        "original_text": "不",
+        "start": 4.56,
+        "end": 4.72,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0002-w0009",
+        "text": "敢",
+        "original_text": "敢",
+        "start": 4.72,
+        "end": 4.88,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0002-w0010",
+        "text": "出",
+        "original_text": "出",
+        "start": 4.88,
+        "end": 5.12,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0002-w0011",
+        "text": "镜",
+        "original_text": "镜",
+        "start": 5.12,
+        "end": 5.24,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0002-w0012",
+        "text": "的",
+        "original_text": "的",
+        "start": 5.24,
+        "end": 5.32,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0002-w0013",
+        "text": "老",
+        "original_text": "老",
+        "start": 5.32,
+        "end": 5.48,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0002-w0014",
+        "text": "板",
+        "original_text": "板",
+        "start": 5.48,
+        "end": 5.92,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0003-w0001",
+        "text": "生",
+        "original_text": "生",
+        "start": 5.92,
+        "end": 6.12,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0003-w0002",
+        "text": "意",
+        "original_text": "意",
+        "start": 6.12,
+        "end": 6.32,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0003-w0003",
+        "text": "反",
+        "original_text": "反",
+        "start": 6.52,
+        "end": 6.72,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0003-w0004",
+        "text": "而",
+        "original_text": "而",
+        "start": 6.72,
+        "end": 6.88,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0003-w0005",
+        "text": "做",
+        "original_text": "做",
+        "start": 6.92,
+        "end": 7.12,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0003-w0006",
+        "text": "起",
+        "original_text": "起",
+        "start": 7.16,
+        "end": 7.28,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0003-w0007",
+        "text": "来",
+        "original_text": "来",
+        "start": 7.28,
+        "end": 7.36,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0003-w0008",
+        "text": "了",
+        "original_text": "了",
+        "start": 7.36,
+        "end": 7.86,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0004-w0001",
+        "text": "不",
+        "original_text": "不",
+        "start": 7.88,
+        "end": 8.2,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0004-w0002",
+        "text": "是",
+        "original_text": "是",
+        "start": 8.2,
+        "end": 8.36,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0004-w0003",
+        "text": "他",
+        "original_text": "他",
+        "start": 8.36,
+        "end": 8.48,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0004-w0004",
+        "text": "们",
+        "original_text": "们",
+        "start": 8.48,
+        "end": 8.6,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0004-w0005",
+        "text": "突",
+        "original_text": "突",
+        "start": 8.6,
+        "end": 8.8,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0004-w0006",
+        "text": "然",
+        "original_text": "然",
+        "start": 8.8,
+        "end": 8.92,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0004-w0007",
+        "text": "变",
+        "original_text": "变",
+        "start": 8.92,
+        "end": 9.08,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0004-w0008",
+        "text": "勇",
+        "original_text": "勇",
+        "start": 9.12,
+        "end": 9.32,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0004-w0009",
+        "text": "敢",
+        "original_text": "敢",
+        "start": 9.36,
+        "end": 9.52,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0004-w0010",
+        "text": "了",
+        "original_text": "了",
+        "start": 9.52,
+        "end": 9.84,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0005-w0001",
+        "text": "是",
+        "original_text": "是",
+        "start": 9.84,
+        "end": 10.0,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0005-w0002",
+        "text": "因",
+        "original_text": "因",
+        "start": 10.0,
+        "end": 10.12,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0005-w0003",
+        "text": "为",
+        "original_text": "为",
+        "start": 10.12,
+        "end": 10.32,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0005-w0004",
+        "text": "做",
+        "original_text": "做",
+        "start": 10.44,
+        "end": 10.68,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0005-w0005",
+        "text": "获",
+        "original_text": "获",
+        "start": 10.76,
+        "end": 11.04,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0005-w0006",
+        "text": "客",
+        "original_text": "客",
+        "start": 11.04,
+        "end": 11.28,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0005-w0007",
+        "text": "视",
+        "original_text": "视",
+        "start": 11.32,
+        "end": 11.56,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0005-w0008",
+        "text": "频",
+        "original_text": "频",
+        "start": 11.56,
+        "end": 11.76,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0005-w0009",
+        "text": "这",
+        "original_text": "这",
+        "start": 11.8,
+        "end": 11.92,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0005-w0010",
+        "text": "件",
+        "original_text": "件",
+        "start": 11.92,
+        "end": 12.08,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0005-w0011",
+        "text": "事",
+        "original_text": "事",
+        "start": 12.12,
+        "end": 12.62,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0006-w0001",
+        "text": "现",
+        "original_text": "现",
+        "start": 12.88,
+        "end": 13.08,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0006-w0002",
+        "text": "在",
+        "original_text": "在",
+        "start": 13.08,
+        "end": 13.2,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0007-w0001",
+        "text": "已",
+        "original_text": "已",
+        "start": 13.2,
+        "end": 13.32,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0007-w0002",
+        "text": "经",
+        "original_text": "经",
+        "start": 13.32,
+        "end": 13.44,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0007-w0003",
+        "text": "完",
+        "original_text": "完",
+        "start": 13.48,
+        "end": 13.72,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0007-w0004",
+        "text": "全",
+        "original_text": "全",
+        "start": 13.72,
+        "end": 14.0,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0007-w0005",
+        "text": "不",
+        "original_text": "不",
+        "start": 14.0,
+        "end": 14.2,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0007-w0006",
+        "text": "需",
+        "original_text": "需",
+        "start": 14.2,
+        "end": 14.32,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0007-w0007",
+        "text": "要",
+        "original_text": "要",
+        "start": 14.32,
+        "end": 14.48,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0007-w0008",
+        "text": "老",
+        "original_text": "老",
+        "start": 14.48,
+        "end": 14.68,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0007-w0009",
+        "text": "板",
+        "original_text": "板",
+        "start": 14.68,
+        "end": 14.84,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0007-w0010",
+        "text": "亲",
+        "original_text": "亲",
+        "start": 14.96,
+        "end": 15.2,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0007-w0011",
+        "text": "自",
+        "original_text": "自",
+        "start": 15.2,
+        "end": 15.44,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0007-w0012",
+        "text": "出",
+        "original_text": "出",
+        "start": 15.44,
+        "end": 15.64,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0007-w0013",
+        "text": "镜",
+        "original_text": "镜",
+        "start": 15.64,
+        "end": 15.8,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0007-w0014",
+        "text": "了",
+        "original_text": "了",
+        "start": 15.8,
+        "end": 16.3,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0008-w0001",
+        "text": "你",
+        "original_text": "你",
+        "start": 16.6,
+        "end": 16.68,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0008-w0002",
+        "text": "只",
+        "original_text": "只",
+        "start": 16.68,
+        "end": 16.84,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0008-w0003",
+        "text": "需",
+        "original_text": "需",
+        "start": 16.84,
+        "end": 16.92,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0008-w0004",
+        "text": "要",
+        "original_text": "要",
+        "start": 16.92,
+        "end": 17.04,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0008-w0005",
+        "text": "把",
+        "original_text": "把",
+        "start": 17.04,
+        "end": 17.2,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0008-w0006",
+        "text": "你",
+        "original_text": "你",
+        "start": 17.2,
+        "end": 17.36,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0008-w0007",
+        "text": "自",
+        "original_text": "自",
+        "start": 17.36,
+        "end": 17.44,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0008-w0008",
+        "text": "己",
+        "original_text": "己",
+        "start": 17.44,
+        "end": 17.52,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0008-w0009",
+        "text": "的",
+        "original_text": "的",
+        "start": 17.52,
+        "end": 17.64,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0008-w0010",
+        "text": "产",
+        "original_text": "产",
+        "start": 17.64,
+        "end": 17.84,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0008-w0011",
+        "text": "品",
+        "original_text": "品",
+        "start": 17.84,
+        "end": 18.04,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0008-w0012",
+        "text": "信",
+        "original_text": "信",
+        "start": 18.08,
+        "end": 18.28,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0008-w0013",
+        "text": "息",
+        "original_text": "息",
+        "start": 18.28,
+        "end": 18.64,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0009-w0001",
+        "text": "你",
+        "original_text": "你",
+        "start": 18.64,
+        "end": 18.8,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0009-w0002",
+        "text": "的",
+        "original_text": "的",
+        "start": 18.8,
+        "end": 18.92,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0009-w0003",
+        "text": "工",
+        "original_text": "工",
+        "start": 18.92,
+        "end": 19.12,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0009-w0004",
+        "text": "厂",
+        "original_text": "厂",
+        "start": 19.12,
+        "end": 19.4,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0009-w0005",
+        "text": "你",
+        "original_text": "你",
+        "start": 19.6,
+        "end": 19.8,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0009-w0006",
+        "text": "的",
+        "original_text": "的",
+        "start": 19.8,
+        "end": 20.04,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0009-w0007",
+        "text": "服",
+        "original_text": "服",
+        "start": 20.44,
+        "end": 20.64,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0009-w0008",
+        "text": "务",
+        "original_text": "务",
+        "start": 20.64,
+        "end": 20.8,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0009-w0009",
+        "text": "告",
+        "original_text": "告",
+        "start": 20.96,
+        "end": 21.2,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0009-w0010",
+        "text": "诉",
+        "original_text": "诉",
+        "start": 21.2,
+        "end": 21.36,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0009-w0011",
+        "text": "ai",
+        "original_text": "ai",
+        "start": 21.36,
+        "end": 21.98,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0010-w0001",
+        "text": "ai",
+        "original_text": "ai",
+        "start": 22.04,
+        "end": 22.36,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0010-w0002",
+        "text": "能",
+        "original_text": "能",
+        "start": 22.4,
+        "end": 22.6,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0010-w0003",
+        "text": "直",
+        "original_text": "直",
+        "start": 22.6,
+        "end": 22.8,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0010-w0004",
+        "text": "接",
+        "original_text": "接",
+        "start": 22.8,
+        "end": 23.0,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0010-w0005",
+        "text": "用",
+        "original_text": "用",
+        "start": 23.0,
+        "end": 23.2,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0010-w0006",
+        "text": "你",
+        "original_text": "你",
+        "start": 23.2,
+        "end": 23.28,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0010-w0007",
+        "text": "的",
+        "original_text": "的",
+        "start": 23.28,
+        "end": 23.48,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0010-w0008",
+        "text": "声",
+        "original_text": "声",
+        "start": 23.48,
+        "end": 23.64,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0010-w0009",
+        "text": "音",
+        "original_text": "音",
+        "start": 23.64,
+        "end": 23.88,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0010-w0010",
+        "text": "你",
+        "original_text": "你",
+        "start": 24.04,
+        "end": 24.2,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0010-w0011",
+        "text": "的",
+        "original_text": "的",
+        "start": 24.2,
+        "end": 24.36,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0010-w0012",
+        "text": "形",
+        "original_text": "形",
+        "start": 24.36,
+        "end": 24.6,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0010-w0013",
+        "text": "象",
+        "original_text": "象",
+        "start": 24.6,
+        "end": 25.08,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0011-w0001",
+        "text": "自",
+        "original_text": "自",
+        "start": 25.08,
+        "end": 25.36,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0011-w0002",
+        "text": "动",
+        "original_text": "动",
+        "start": 25.36,
+        "end": 25.56,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0011-w0003",
+        "text": "生",
+        "original_text": "生",
+        "start": 25.6,
+        "end": 25.8,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0011-w0004",
+        "text": "成",
+        "original_text": "成",
+        "start": 25.8,
+        "end": 26.04,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0011-w0005",
+        "text": "一",
+        "original_text": "一",
+        "start": 26.08,
+        "end": 26.32,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0011-w0006",
+        "text": "批",
+        "original_text": "批",
+        "start": 26.32,
+        "end": 26.48,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0011-w0007",
+        "text": "你",
+        "original_text": "你",
+        "start": 26.52,
+        "end": 26.64,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0011-w0008",
+        "text": "的",
+        "original_text": "的",
+        "start": 26.64,
+        "end": 26.8,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0011-w0009",
+        "text": "专",
+        "original_text": "专",
+        "start": 26.84,
+        "end": 27.08,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0011-w0010",
+        "text": "属",
+        "original_text": "属",
+        "start": 27.16,
+        "end": 27.4,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0011-w0011",
+        "text": "获",
+        "original_text": "获",
+        "start": 27.44,
+        "end": 27.64,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0011-w0012",
+        "text": "客",
+        "original_text": "客",
+        "start": 27.64,
+        "end": 27.76,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0011-w0013",
+        "text": "视",
+        "original_text": "视",
+        "start": 27.76,
+        "end": 27.88,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0011-w0014",
+        "text": "频",
+        "original_text": "频",
+        "start": 27.88,
+        "end": 28.34,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0012-w0001",
+        "text": "二",
+        "original_text": "二",
+        "start": 28.56,
+        "end": 28.88,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0012-w0002",
+        "text": "十",
+        "original_text": "十",
+        "start": 28.88,
+        "end": 29.16,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0012-w0003",
+        "text": "四",
+        "original_text": "四",
+        "start": 29.16,
+        "end": 29.44,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0012-w0004",
+        "text": "小",
+        "original_text": "小",
+        "start": 29.44,
+        "end": 29.64,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0012-w0005",
+        "text": "时",
+        "original_text": "时",
+        "start": 29.64,
+        "end": 29.92,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0012-w0006",
+        "text": "帮",
+        "original_text": "帮",
+        "start": 30.24,
+        "end": 30.44,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0012-w0007",
+        "text": "你",
+        "original_text": "你",
+        "start": 30.44,
+        "end": 30.64,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0012-w0008",
+        "text": "在",
+        "original_text": "在",
+        "start": 30.72,
+        "end": 31.0,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0012-w0009",
+        "text": "线",
+        "original_text": "线",
+        "start": 31.04,
+        "end": 31.32,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0012-w0010",
+        "text": "找",
+        "original_text": "找",
+        "start": 31.44,
+        "end": 31.64,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0012-w0011",
+        "text": "客",
+        "original_text": "客",
+        "start": 31.64,
+        "end": 31.84,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0012-w0012",
+        "text": "户",
+        "original_text": "户",
+        "start": 31.84,
+        "end": 32.34,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0013-w0001",
+        "text": "每",
+        "original_text": "每",
+        "start": 32.52,
+        "end": 32.8,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0013-w0002",
+        "text": "天",
+        "original_text": "天",
+        "start": 32.8,
+        "end": 33.0,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0013-w0003",
+        "text": "批",
+        "original_text": "批",
+        "start": 33.0,
+        "end": 33.12,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0013-w0004",
+        "text": "量",
+        "original_text": "量",
+        "start": 33.12,
+        "end": 33.28,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0013-w0005",
+        "text": "发",
+        "original_text": "发",
+        "start": 33.28,
+        "end": 33.52,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0013-w0006",
+        "text": "几",
+        "original_text": "几",
+        "start": 33.56,
+        "end": 33.76,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0013-w0007",
+        "text": "十",
+        "original_text": "十",
+        "start": 33.8,
+        "end": 34.04,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0013-w0008",
+        "text": "上",
+        "original_text": "上",
+        "start": 34.04,
+        "end": 34.28,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0013-w0009",
+        "text": "百",
+        "original_text": "百",
+        "start": 34.28,
+        "end": 34.56,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0013-w0010",
+        "text": "条",
+        "original_text": "条",
+        "start": 34.56,
+        "end": 35.1,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0014-w0001",
+        "text": "每",
+        "original_text": "每",
+        "start": 35.12,
+        "end": 35.36,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0014-w0002",
+        "text": "条",
+        "original_text": "条",
+        "start": 35.36,
+        "end": 35.48,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0014-w0003",
+        "text": "视",
+        "original_text": "视",
+        "start": 35.48,
+        "end": 35.6,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0014-w0004",
+        "text": "频",
+        "original_text": "频",
+        "start": 35.6,
+        "end": 35.76,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0014-w0005",
+        "text": "左",
+        "original_text": "左",
+        "start": 35.8,
+        "end": 36.04,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0014-w0006",
+        "text": "上",
+        "original_text": "上",
+        "start": 36.04,
+        "end": 36.24,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0014-w0007",
+        "text": "角",
+        "original_text": "角",
+        "start": 36.24,
+        "end": 36.74,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0015-w0001",
+        "text": "每",
+        "original_text": "每",
+        "start": 37.96,
+        "end": 38.16,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0015-w0002",
+        "text": "条",
+        "original_text": "条",
+        "start": 38.16,
+        "end": 38.32,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0015-w0003",
+        "text": "视",
+        "original_text": "视",
+        "start": 38.32,
+        "end": 38.44,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0015-w0004",
+        "text": "频",
+        "original_text": "频",
+        "start": 38.44,
+        "end": 38.6,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0015-w0005",
+        "text": "左",
+        "original_text": "左",
+        "start": 38.64,
+        "end": 38.84,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0015-w0006",
+        "text": "下",
+        "original_text": "下",
+        "start": 38.84,
+        "end": 39.04,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0015-w0007",
+        "text": "角",
+        "original_text": "角",
+        "start": 39.04,
+        "end": 39.44,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0016-w0001",
+        "text": "挂",
+        "original_text": "挂",
+        "start": 39.44,
+        "end": 39.68,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0016-w0002",
+        "text": "上",
+        "original_text": "上",
+        "start": 39.68,
+        "end": 39.84,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0016-w0003",
+        "text": "你",
+        "original_text": "你",
+        "start": 39.84,
+        "end": 39.96,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0016-w0004",
+        "text": "的",
+        "original_text": "的",
+        "start": 39.96,
+        "end": 40.2,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0016-w0005",
+        "text": "企",
+        "original_text": "企",
+        "start": 40.28,
+        "end": 40.44,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0016-w0006",
+        "text": "业",
+        "original_text": "业",
+        "start": 40.44,
+        "end": 40.52,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0016-w0007",
+        "text": "微",
+        "original_text": "微",
+        "start": 40.52,
+        "end": 40.64,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0016-w0008",
+        "text": "信",
+        "original_text": "信",
+        "start": 40.64,
+        "end": 41.14,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0017-w0001",
+        "text": "客",
+        "original_text": "客",
+        "start": 41.36,
+        "end": 41.6,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0017-w0002",
+        "text": "户",
+        "original_text": "户",
+        "start": 41.6,
+        "end": 41.68,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0017-w0003",
+        "text": "刷",
+        "original_text": "刷",
+        "start": 41.72,
+        "end": 41.92,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0017-w0004",
+        "text": "到",
+        "original_text": "到",
+        "start": 41.92,
+        "end": 42.08,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0017-w0005",
+        "text": "以",
+        "original_text": "以",
+        "start": 42.08,
+        "end": 42.16,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0017-w0006",
+        "text": "后",
+        "original_text": "后",
+        "start": 42.16,
+        "end": 42.28,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0018-w0001",
+        "text": "不",
+        "original_text": "不",
+        "start": 42.28,
+        "end": 42.48,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0018-w0002",
+        "text": "用",
+        "original_text": "用",
+        "start": 42.48,
+        "end": 42.64,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0018-w0003",
+        "text": "截",
+        "original_text": "截",
+        "start": 42.64,
+        "end": 42.8,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0018-w0004",
+        "text": "图",
+        "original_text": "图",
+        "start": 42.8,
+        "end": 43.12,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0019-w0001",
+        "text": "不",
+        "original_text": "不",
+        "start": 43.12,
+        "end": 43.36,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0019-w0002",
+        "text": "用",
+        "original_text": "用",
+        "start": 43.36,
+        "end": 43.52,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0019-w0003",
+        "text": "扫",
+        "original_text": "扫",
+        "start": 43.56,
+        "end": 43.72,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0019-w0004",
+        "text": "码",
+        "original_text": "码",
+        "start": 43.72,
+        "end": 44.08,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0020-w0001",
+        "text": "不",
+        "original_text": "不",
+        "start": 44.08,
+        "end": 44.32,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0020-w0002",
+        "text": "用",
+        "original_text": "用",
+        "start": 44.32,
+        "end": 44.52,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0020-w0003",
+        "text": "进",
+        "original_text": "进",
+        "start": 44.64,
+        "end": 44.8,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0020-w0004",
+        "text": "主",
+        "original_text": "主",
+        "start": 44.8,
+        "end": 44.92,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0020-w0005",
+        "text": "页",
+        "original_text": "页",
+        "start": 44.92,
+        "end": 45.32,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0021-w0001",
+        "text": "点",
+        "original_text": "点",
+        "start": 45.32,
+        "end": 45.56,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0021-w0002",
+        "text": "一",
+        "original_text": "一",
+        "start": 45.56,
+        "end": 45.68,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0021-w0003",
+        "text": "下",
+        "original_text": "下",
+        "start": 45.68,
+        "end": 45.92,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0021-w0004",
+        "text": "三",
+        "original_text": "三",
+        "start": 46.04,
+        "end": 46.32,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0021-w0005",
+        "text": "秒",
+        "original_text": "秒",
+        "start": 46.32,
+        "end": 46.48,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0021-w0006",
+        "text": "钟",
+        "original_text": "钟",
+        "start": 46.52,
+        "end": 46.72,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0021-w0007",
+        "text": "直",
+        "original_text": "直",
+        "start": 46.8,
+        "end": 47.04,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0021-w0008",
+        "text": "接",
+        "original_text": "接",
+        "start": 47.04,
+        "end": 47.28,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0021-w0009",
+        "text": "跟",
+        "original_text": "跟",
+        "start": 47.28,
+        "end": 47.4,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0021-w0010",
+        "text": "你",
+        "original_text": "你",
+        "start": 47.4,
+        "end": 47.52,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0021-w0011",
+        "text": "对",
+        "original_text": "对",
+        "start": 47.52,
+        "end": 47.64,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0021-w0012",
+        "text": "话",
+        "original_text": "话",
+        "start": 47.64,
+        "end": 48.18,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0022-w0001",
+        "text": "这",
+        "original_text": "这",
+        "start": 48.28,
+        "end": 48.56,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0022-w0002",
+        "text": "才",
+        "original_text": "才",
+        "start": 48.56,
+        "end": 48.84,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0022-w0003",
+        "text": "是",
+        "original_text": "是",
+        "start": 48.84,
+        "end": 49.16,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0022-w0004",
+        "text": "今",
+        "original_text": "今",
+        "start": 49.2,
+        "end": 49.44,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0022-w0005",
+        "text": "年",
+        "original_text": "年",
+        "start": 49.48,
+        "end": 49.8,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0022-w0006",
+        "text": "获",
+        "original_text": "获",
+        "start": 50.04,
+        "end": 50.28,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0022-w0007",
+        "text": "客",
+        "original_text": "客",
+        "start": 50.28,
+        "end": 50.48,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0022-w0008",
+        "text": "效",
+        "original_text": "效",
+        "start": 50.48,
+        "end": 50.68,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0022-w0009",
+        "text": "率",
+        "original_text": "率",
+        "start": 50.68,
+        "end": 50.84,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0022-w0010",
+        "text": "最",
+        "original_text": "最",
+        "start": 50.88,
+        "end": 51.12,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0022-w0011",
+        "text": "高",
+        "original_text": "高",
+        "start": 51.12,
+        "end": 51.28,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0022-w0012",
+        "text": "的",
+        "original_text": "的",
+        "start": 51.28,
+        "end": 51.36,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0022-w0013",
+        "text": "打",
+        "original_text": "打",
+        "start": 51.36,
+        "end": 51.52,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0022-w0014",
+        "text": "法",
+        "original_text": "法",
+        "start": 51.52,
+        "end": 52.02,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0023-w0001",
+        "text": "在",
+        "original_text": "在",
+        "start": 52.36,
+        "end": 52.68,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0023-w0002",
+        "text": "广",
+        "original_text": "广",
+        "start": 52.68,
+        "end": 53.18,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0024-w0001",
+        "text": "我",
+        "original_text": "我",
+        "start": 54.2,
+        "end": 54.48,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0024-w0002",
+        "text": "们",
+        "original_text": "们",
+        "start": 54.48,
+        "end": 54.6,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0024-w0003",
+        "text": "在",
+        "original_text": "在",
+        "start": 54.6,
+        "end": 54.68,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0024-w0004",
+        "text": "广",
+        "original_text": "广",
+        "start": 54.68,
+        "end": 54.88,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0024-w0005",
+        "text": "西",
+        "original_text": "西",
+        "start": 54.88,
+        "end": 55.08,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0024-w0006",
+        "text": "做",
+        "original_text": "做",
+        "start": 55.12,
+        "end": 55.28,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0024-w0007",
+        "text": "获",
+        "original_text": "获",
+        "start": 55.36,
+        "end": 55.48,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0024-w0008",
+        "text": "客",
+        "original_text": "客",
+        "start": 55.48,
+        "end": 55.6,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0024-w0009",
+        "text": "系",
+        "original_text": "系",
+        "start": 55.6,
+        "end": 55.72,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0024-w0010",
+        "text": "统",
+        "original_text": "统",
+        "start": 55.72,
+        "end": 56.18,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0025-w0001",
+        "text": "我",
+        "original_text": "我",
+        "start": 56.76,
+        "end": 57.0,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0025-w0002",
+        "text": "们",
+        "original_text": "们",
+        "start": 57.0,
+        "end": 57.08,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0025-w0003",
+        "text": "在",
+        "original_text": "在",
+        "start": 57.08,
+        "end": 57.2,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0025-w0004",
+        "text": "广",
+        "original_text": "广",
+        "start": 57.2,
+        "end": 57.36,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0025-w0005",
+        "text": "西",
+        "original_text": "西",
+        "start": 57.4,
+        "end": 57.52,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0025-w0006",
+        "text": "做",
+        "original_text": "做",
+        "start": 57.52,
+        "end": 57.72,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0025-w0007",
+        "text": "ai",
+        "original_text": "ai",
+        "start": 57.76,
+        "end": 57.96,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0025-w0008",
+        "text": "获",
+        "original_text": "获",
+        "start": 58.0,
+        "end": 58.12,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0025-w0009",
+        "text": "客",
+        "original_text": "客",
+        "start": 58.12,
+        "end": 58.24,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0025-w0010",
+        "text": "系",
+        "original_text": "系",
+        "start": 58.24,
+        "end": 58.32,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0025-w0011",
+        "text": "统",
+        "original_text": "统",
+        "start": 58.36,
+        "end": 58.6,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0026-w0001",
+        "text": "帮",
+        "original_text": "帮",
+        "start": 58.6,
+        "end": 58.84,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0026-w0002",
+        "text": "了",
+        "original_text": "了",
+        "start": 58.84,
+        "end": 59.04,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0026-w0003",
+        "text": "好",
+        "original_text": "好",
+        "start": 59.08,
+        "end": 59.4,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0026-w0004",
+        "text": "几",
+        "original_text": "几",
+        "start": 59.44,
+        "end": 59.6,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0026-w0005",
+        "text": "十",
+        "original_text": "十",
+        "start": 59.64,
+        "end": 59.96,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0026-w0006",
+        "text": "个",
+        "original_text": "个",
+        "start": 59.96,
+        "end": 60.16,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0026-w0007",
+        "text": "中",
+        "original_text": "中",
+        "start": 60.16,
+        "end": 60.36,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0026-w0008",
+        "text": "小",
+        "original_text": "小",
+        "start": 60.36,
+        "end": 60.6,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0026-w0009",
+        "text": "企",
+        "original_text": "企",
+        "start": 60.68,
+        "end": 60.92,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0026-w0010",
+        "text": "业",
+        "original_text": "业",
+        "start": 60.92,
+        "end": 61.12,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0026-w0011",
+        "text": "的",
+        "original_text": "的",
+        "start": 61.12,
+        "end": 61.36,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0026-w0012",
+        "text": "老",
+        "original_text": "老",
+        "start": 61.4,
+        "end": 61.56,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0026-w0013",
+        "text": "板",
+        "original_text": "板",
+        "start": 61.56,
+        "end": 62.02,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0027-w0001",
+        "text": "重",
+        "original_text": "重",
+        "start": 62.16,
+        "end": 62.4,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0027-w0002",
+        "text": "塑",
+        "original_text": "塑",
+        "start": 62.48,
+        "end": 62.64,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0027-w0003",
+        "text": "了",
+        "original_text": "了",
+        "start": 62.64,
+        "end": 62.8,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0027-w0004",
+        "text": "他",
+        "original_text": "他",
+        "start": 62.8,
+        "end": 62.96,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0027-w0005",
+        "text": "们",
+        "original_text": "们",
+        "start": 62.96,
+        "end": 63.0,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0027-w0006",
+        "text": "的",
+        "original_text": "的",
+        "start": 63.0,
+        "end": 63.24,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0027-w0007",
+        "text": "获",
+        "original_text": "获",
+        "start": 63.28,
+        "end": 63.4,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0027-w0008",
+        "text": "客",
+        "original_text": "客",
+        "start": 63.4,
+        "end": 63.56,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0027-w0009",
+        "text": "体",
+        "original_text": "体",
+        "start": 63.56,
+        "end": 63.72,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0027-w0010",
+        "text": "系",
+        "original_text": "系",
+        "start": 63.72,
+        "end": 64.2,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0028-w0001",
+        "text": "我",
+        "original_text": "我",
+        "start": 64.2,
+        "end": 64.48,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0028-w0002",
+        "text": "们",
+        "original_text": "们",
+        "start": 64.48,
+        "end": 64.56,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0028-w0003",
+        "text": "有",
+        "original_text": "有",
+        "start": 64.56,
+        "end": 64.76,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0028-w0004",
+        "text": "五",
+        "original_text": "五",
+        "start": 64.76,
+        "end": 65.08,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0028-w0005",
+        "text": "个",
+        "original_text": "个",
+        "start": 65.08,
+        "end": 65.62,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0029-w0001",
+        "text": "我",
+        "original_text": "我",
+        "start": 66.0,
+        "end": 66.08,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0029-w0002",
+        "text": "们",
+        "original_text": "们",
+        "start": 66.08,
+        "end": 66.2,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0029-w0003",
+        "text": "有",
+        "original_text": "有",
+        "start": 66.2,
+        "end": 66.36,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0029-w0004",
+        "text": "个",
+        "original_text": "个",
+        "start": 66.36,
+        "end": 66.48,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0029-w0005",
+        "text": "做",
+        "original_text": "做",
+        "start": 66.48,
+        "end": 66.68,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0029-w0006",
+        "text": "五",
+        "original_text": "五",
+        "start": 66.72,
+        "end": 66.96,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0029-w0007",
+        "text": "金",
+        "original_text": "金",
+        "start": 66.96,
+        "end": 67.16,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0029-w0008",
+        "text": "加",
+        "original_text": "加",
+        "start": 67.16,
+        "end": 67.4,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0029-w0009",
+        "text": "工",
+        "original_text": "工",
+        "start": 67.4,
+        "end": 67.56,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0029-w0010",
+        "text": "的",
+        "original_text": "的",
+        "start": 67.56,
+        "end": 67.76,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0029-w0011",
+        "text": "客",
+        "original_text": "客",
+        "start": 67.76,
+        "end": 67.92,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0029-w0012",
+        "text": "户",
+        "original_text": "户",
+        "start": 67.92,
+        "end": 68.46,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0030-w0001",
+        "text": "原",
+        "original_text": "原",
+        "start": 68.6,
+        "end": 68.84,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0030-w0002",
+        "text": "来",
+        "original_text": "来",
+        "start": 68.84,
+        "end": 69.0,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0030-w0003",
+        "text": "一",
+        "original_text": "一",
+        "start": 69.0,
+        "end": 69.12,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0030-w0004",
+        "text": "个",
+        "original_text": "个",
+        "start": 69.12,
+        "end": 69.2,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0030-w0005",
+        "text": "月",
+        "original_text": "月",
+        "start": 69.2,
+        "end": 69.48,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0030-w0006",
+        "text": "接",
+        "original_text": "接",
+        "start": 69.52,
+        "end": 69.68,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0030-w0007",
+        "text": "触",
+        "original_text": "触",
+        "start": 69.68,
+        "end": 69.84,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0030-w0008",
+        "text": "不",
+        "original_text": "不",
+        "start": 69.84,
+        "end": 69.92,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0030-w0009",
+        "text": "到",
+        "original_text": "到",
+        "start": 69.92,
+        "end": 70.08,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0030-w0010",
+        "text": "十",
+        "original_text": "十",
+        "start": 70.08,
+        "end": 70.32,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0030-w0011",
+        "text": "个",
+        "original_text": "个",
+        "start": 70.32,
+        "end": 70.44,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0030-w0012",
+        "text": "客",
+        "original_text": "客",
+        "start": 70.44,
+        "end": 70.6,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0030-w0013",
+        "text": "户",
+        "original_text": "户",
+        "start": 70.6,
+        "end": 70.88,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0031-w0001",
+        "text": "循",
+        "original_text": "循",
+        "start": 70.88,
+        "end": 71.08,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0031-w0002",
+        "text": "盘",
+        "original_text": "盘",
+        "start": 71.08,
+        "end": 71.32,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0031-w0003",
+        "text": "上",
+        "original_text": "上",
+        "start": 71.92,
+        "end": 72.16,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0031-w0004",
+        "text": "了",
+        "original_text": "了",
+        "start": 72.16,
+        "end": 72.24,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0031-w0005",
+        "text": "这",
+        "original_text": "这",
+        "start": 72.24,
+        "end": 72.36,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0031-w0006",
+        "text": "套",
+        "original_text": "套",
+        "start": 72.36,
+        "end": 72.48,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0031-w0007",
+        "text": "系",
+        "original_text": "系",
+        "start": 72.48,
+        "end": 72.64,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0031-w0008",
+        "text": "统",
+        "original_text": "统",
+        "start": 72.64,
+        "end": 72.8,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0031-w0009",
+        "text": "以",
+        "original_text": "以",
+        "start": 72.8,
+        "end": 72.96,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0031-w0010",
+        "text": "后",
+        "original_text": "后",
+        "start": 72.96,
+        "end": 73.46,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0032-w0001",
+        "text": "单",
+        "original_text": "单",
+        "start": 73.76,
+        "end": 74.0,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0032-w0002",
+        "text": "条",
+        "original_text": "条",
+        "start": 74.08,
+        "end": 74.32,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0032-w0003",
+        "text": "获",
+        "original_text": "获",
+        "start": 74.4,
+        "end": 74.64,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0032-w0004",
+        "text": "客",
+        "original_text": "客",
+        "start": 74.64,
+        "end": 74.8,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0032-w0005",
+        "text": "视",
+        "original_text": "视",
+        "start": 74.8,
+        "end": 74.96,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0032-w0006",
+        "text": "频",
+        "original_text": "频",
+        "start": 74.96,
+        "end": 75.2,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0033-w0001",
+        "text": "跑",
+        "original_text": "跑",
+        "start": 75.2,
+        "end": 75.4,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0033-w0002",
+        "text": "了",
+        "original_text": "了",
+        "start": 75.4,
+        "end": 75.56,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0033-w0003",
+        "text": "四",
+        "original_text": "四",
+        "start": 75.56,
+        "end": 75.76,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0033-w0004",
+        "text": "十",
+        "original_text": "十",
+        "start": 75.76,
+        "end": 75.88,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0033-w0005",
+        "text": "多",
+        "original_text": "多",
+        "start": 75.88,
+        "end": 75.96,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0033-w0006",
+        "text": "万",
+        "original_text": "万",
+        "start": 75.96,
+        "end": 76.08,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0033-w0007",
+        "text": "的",
+        "original_text": "的",
+        "start": 76.08,
+        "end": 76.16,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0033-w0008",
+        "text": "播",
+        "original_text": "播",
+        "start": 76.16,
+        "end": 76.24,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0033-w0009",
+        "text": "放",
+        "original_text": "放",
+        "start": 76.24,
+        "end": 76.36,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0033-w0010",
+        "text": "量",
+        "original_text": "量",
+        "start": 76.36,
+        "end": 76.86,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0034-w0001",
+        "text": "左",
+        "original_text": "左",
+        "start": 77.12,
+        "end": 77.32,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0034-w0002",
+        "text": "下",
+        "original_text": "下",
+        "start": 77.32,
+        "end": 77.52,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0034-w0003",
+        "text": "角",
+        "original_text": "角",
+        "start": 77.52,
+        "end": 77.68,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0034-w0004",
+        "text": "企",
+        "original_text": "企",
+        "start": 77.68,
+        "end": 77.84,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0034-w0005",
+        "text": "业",
+        "original_text": "业",
+        "start": 77.84,
+        "end": 77.88,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0034-w0006",
+        "text": "微",
+        "original_text": "微",
+        "start": 77.88,
+        "end": 78.04,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0034-w0007",
+        "text": "信",
+        "original_text": "信",
+        "start": 78.04,
+        "end": 78.2,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0034-w0008",
+        "text": "每",
+        "original_text": "每",
+        "start": 78.48,
+        "end": 78.84,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0034-w0009",
+        "text": "天",
+        "original_text": "天",
+        "start": 78.84,
+        "end": 79.42,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0035-w0001",
+        "text": "每",
+        "original_text": "每",
+        "start": 82.28,
+        "end": 82.56,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0035-w0002",
+        "text": "天",
+        "original_text": "天",
+        "start": 82.56,
+        "end": 82.84,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0035-w0003",
+        "text": "几",
+        "original_text": "几",
+        "start": 83.0,
+        "end": 83.24,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0035-w0004",
+        "text": "十",
+        "original_text": "十",
+        "start": 83.24,
+        "end": 83.48,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0035-w0005",
+        "text": "个",
+        "original_text": "个",
+        "start": 83.48,
+        "end": 83.72,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0035-w0006",
+        "text": "精",
+        "original_text": "精",
+        "start": 83.92,
+        "end": 84.16,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0035-w0007",
+        "text": "准",
+        "original_text": "准",
+        "start": 84.28,
+        "end": 84.48,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0035-w0008",
+        "text": "进",
+        "original_text": "进",
+        "start": 84.52,
+        "end": 84.76,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0035-w0009",
+        "text": "线",
+        "original_text": "线",
+        "start": 84.76,
+        "end": 85.34,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0036-w0001",
+        "text": "每",
+        "original_text": "每",
+        "start": 86.72,
+        "end": 86.96,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0036-w0002",
+        "text": "天",
+        "original_text": "天",
+        "start": 86.96,
+        "end": 87.16,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0036-w0003",
+        "text": "几",
+        "original_text": "几",
+        "start": 87.2,
+        "end": 87.4,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0036-w0004",
+        "text": "十",
+        "original_text": "十",
+        "start": 87.44,
+        "end": 87.68,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0036-w0005",
+        "text": "个",
+        "original_text": "个",
+        "start": 87.68,
+        "end": 87.88,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0036-w0006",
+        "text": "精",
+        "original_text": "精",
+        "start": 87.88,
+        "end": 88.0,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0036-w0007",
+        "text": "准",
+        "original_text": "准",
+        "start": 88.0,
+        "end": 88.16,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0036-w0008",
+        "text": "客",
+        "original_text": "客",
+        "start": 88.16,
+        "end": 88.32,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0036-w0009",
+        "text": "资",
+        "original_text": "资",
+        "start": 88.32,
+        "end": 88.52,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0036-w0010",
+        "text": "进",
+        "original_text": "进",
+        "start": 88.52,
+        "end": 88.64,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0036-w0011",
+        "text": "来",
+        "original_text": "来",
+        "start": 88.64,
+        "end": 89.14,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0037-w0001",
+        "text": "播",
+        "original_text": "播",
+        "start": 89.2,
+        "end": 89.4,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0037-w0002",
+        "text": "放",
+        "original_text": "放",
+        "start": 89.4,
+        "end": 89.56,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0037-w0003",
+        "text": "量",
+        "original_text": "量",
+        "start": 89.56,
+        "end": 89.8,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0037-w0004",
+        "text": "从",
+        "original_text": "从",
+        "start": 89.84,
+        "end": 90.08,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0037-w0005",
+        "text": "来",
+        "original_text": "来",
+        "start": 90.08,
+        "end": 90.24,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0037-w0006",
+        "text": "不",
+        "original_text": "不",
+        "start": 90.24,
+        "end": 90.4,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0037-w0007",
+        "text": "是",
+        "original_text": "是",
+        "start": 90.4,
+        "end": 90.52,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0037-w0008",
+        "text": "重",
+        "original_text": "重",
+        "start": 90.52,
+        "end": 90.72,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0037-w0009",
+        "text": "点",
+        "original_text": "点",
+        "start": 90.76,
+        "end": 91.24,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0038-w0001",
+        "text": "重",
+        "original_text": "重",
+        "start": 91.24,
+        "end": 91.44,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0038-w0002",
+        "text": "点",
+        "original_text": "点",
+        "start": 91.44,
+        "end": 91.64,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0038-w0003",
+        "text": "是",
+        "original_text": "是",
+        "start": 91.68,
+        "end": 91.88,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0038-w0004",
+        "text": "客",
+        "original_text": "客",
+        "start": 91.88,
+        "end": 92.04,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0038-w0005",
+        "text": "户",
+        "original_text": "户",
+        "start": 92.04,
+        "end": 92.52,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0039-w0001",
+        "text": "如",
+        "original_text": "如",
+        "start": 92.52,
+        "end": 92.72,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0039-w0002",
+        "text": "果",
+        "original_text": "果",
+        "start": 92.72,
+        "end": 92.84,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0039-w0003",
+        "text": "你",
+        "original_text": "你",
+        "start": 92.84,
+        "end": 93.0,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0039-w0004",
+        "text": "也",
+        "original_text": "也",
+        "start": 93.0,
+        "end": 93.08,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0039-w0005",
+        "text": "想",
+        "original_text": "想",
+        "start": 93.08,
+        "end": 93.28,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0039-w0006",
+        "text": "搞",
+        "original_text": "搞",
+        "start": 93.28,
+        "end": 93.48,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0039-w0007",
+        "text": "清",
+        "original_text": "清",
+        "start": 93.56,
+        "end": 93.76,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0039-w0008",
+        "text": "楚",
+        "original_text": "楚",
+        "start": 93.76,
+        "end": 93.96,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0040-w0001",
+        "text": "这",
+        "original_text": "这",
+        "start": 93.96,
+        "end": 94.12,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0040-w0002",
+        "text": "套",
+        "original_text": "套",
+        "start": 94.12,
+        "end": 94.32,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0040-w0003",
+        "text": "ai",
+        "original_text": "ai",
+        "start": 94.36,
+        "end": 94.76,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0040-w0004",
+        "text": "获",
+        "original_text": "获",
+        "start": 94.84,
+        "end": 95.04,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0040-w0005",
+        "text": "客",
+        "original_text": "客",
+        "start": 95.04,
+        "end": 95.2,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0040-w0006",
+        "text": "系",
+        "original_text": "系",
+        "start": 95.24,
+        "end": 95.4,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0040-w0007",
+        "text": "统",
+        "original_text": "统",
+        "start": 95.4,
+        "end": 95.56,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0040-w0008",
+        "text": "怎",
+        "original_text": "怎",
+        "start": 95.68,
+        "end": 95.8,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0040-w0009",
+        "text": "么",
+        "original_text": "么",
+        "start": 95.8,
+        "end": 95.92,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0040-w0010",
+        "text": "跑",
+        "original_text": "跑",
+        "start": 95.92,
+        "end": 96.08,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0040-w0011",
+        "text": "通",
+        "original_text": "通",
+        "start": 96.08,
+        "end": 96.58,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0041-w0001",
+        "text": "点",
+        "original_text": "点",
+        "start": 97.04,
+        "end": 97.28,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0041-w0002",
+        "text": "左",
+        "original_text": "左",
+        "start": 97.28,
+        "end": 97.44,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0041-w0003",
+        "text": "下",
+        "original_text": "下",
+        "start": 97.44,
+        "end": 97.6,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0041-w0004",
+        "text": "角",
+        "original_text": "角",
+        "start": 97.6,
+        "end": 97.72,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0041-w0005",
+        "text": "我",
+        "original_text": "我",
+        "start": 97.72,
+        "end": 97.84,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0041-w0006",
+        "text": "的",
+        "original_text": "的",
+        "start": 97.84,
+        "end": 97.96,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0041-w0007",
+        "text": "企",
+        "original_text": "企",
+        "start": 97.96,
+        "end": 98.08,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0041-w0008",
+        "text": "业",
+        "original_text": "业",
+        "start": 98.08,
+        "end": 98.12,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0041-w0009",
+        "text": "微",
+        "original_text": "微",
+        "start": 98.12,
+        "end": 98.24,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0041-w0010",
+        "text": "信",
+        "original_text": "信",
+        "start": 98.24,
+        "end": 98.74,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0042-w0001",
+        "text": "我",
+        "original_text": "我",
+        "start": 98.84,
+        "end": 99.2,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0042-w0002",
+        "text": "详",
+        "original_text": "详",
+        "start": 99.2,
+        "end": 99.44,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0042-w0003",
+        "text": "细",
+        "original_text": "细",
+        "start": 99.44,
+        "end": 99.6,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0042-w0004",
+        "text": "给",
+        "original_text": "给",
+        "start": 99.6,
+        "end": 99.76,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0042-w0005",
+        "text": "你",
+        "original_text": "你",
+        "start": 99.76,
+        "end": 99.88,
+        "timing_source": "asr",
+        "edited": false
+      },
+      {
+        "id": "u0042-w0006",
+        "text": "拆",
+        "original_text": "拆",
+        "start": 99.88,
+        "end": 100.42,
+        "timing_source": "asr",
+        "edited": false
+      }
+    ],
+    "source_job": "20260719-002933-976dcf"
+  },
+  "correction_labels": [],
+  "deletion_labels": [],
+  "preferred_takes": [],
+  "forbidden_deletions": [],
+  "ambiguous_spans": [],
+  "business_terms": [],
+  "semantic_acceptance": {
+    "publish_without_changes": null,
+    "critical_term_errors": null,
+    "wrong_deletion_duration_ms": null
+  },
+  "legacy_layout_labels": {
+    "protected_phrases": [],
+    "breakpoints": []
+  },
+  "cover_safe_zones": {
+    "avoid_top_ratio": 0.1,
+    "person_safe_center_width_ratio": 0.45,
+    "title_regions": [
+      "top",
+      "bottom"
+    ],
+    "reviewed": false
+  },
+  "review": {
+    "status": "pending",
+    "reviewed_at": null,
+    "reviewed_by": null,
+    "notes": "AI 只生成候选草稿；expected_* 未人工填写前不得计入发布门。"
+  }
+}
