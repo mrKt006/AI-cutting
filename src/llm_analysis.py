@@ -31,6 +31,7 @@ from caption_planner import (
 )
 from markdown_edit import (
     CAPTION_MARKDOWN_PROMPT,
+    CAPTION_OVERFLOW_BATCH_PROMPT,
     MARKDOWN_CAPTION_PROMPT_VERSION,
     MARKDOWN_PROTOCOL_VERSION,
     MARKDOWN_SEMANTIC_PROMPT_VERSION,
@@ -62,6 +63,24 @@ SCHEMA_VERSION = "ai-cutting-decisions-v1"
 CAPTION_SINGLE_REQUEST_MAX_CHARS = 48_000
 CAPTION_CHUNK_TARGET_CHARS = 14_000
 CAPTION_CHUNK_CONTEXT_TOKENS = 24
+CAPTION_LOCAL_REPAIR_VERSION = "2026-07-31-caption-local-repair-v13"
+CAPTION_LOCAL_REPAIR_PROMPT = """你是中文口播字幕的局部修复导演。
+
+全文中绝大多数字幕已经通过，只允许修复输入列出的局部窗口。窗口以外的边界已经冻结，不得返回或修改。
+
+每个任务中的文字不可改写，<B编号> 是该窗口内可选择的合法边界，pause 和 prosody 是声音证据。
+请结合只读前后文重新选择该窗口内部的字幕边界：
+1. 每条字幕最多 11 个可见字符，并且不得超过任务给出的真实像素宽度。
+2. 不拆开数字单位、连续英文、明确词组、修饰语与中心词、状语或能愿动词与后面的谓语、动词与必要宾语。“亲自 / 出镜”“能 / 直接使用”都是未完成结构；在“把……”长句中，最后一个宾语项应尽量与后面的支配动词同屏，不能把支配动词单独甩到下一条。
+3. 小于 0.35 秒的停顿只是弱证据，不能单独制造碎字幕；在没有至少 0.35 秒自然停顿的连续口播里，选择满足硬上限所需的最少边界，不得把每个短词都拆成字幕。
+4. 每条字幕至少形成能够立即理解的表达单位；避免孤立一两个字、依附助词、数量单位或补语。
+5. 当前断法只是待修复草稿，不要机械保留；但也不得改动窗口外的正确字幕。
+6. “我的、你的、他的、我们的、自己的”等领属成分必须和后面的中心词放在同一条字幕；不能出现“你的 / 工厂你的”这类让观众回读的错位。相邻重复词若分别是前句宾语和后句主语，应在两次出现之间断开。
+
+只返回一个 JSON 对象。键必须是输入中的 repair_id，值是该窗口内部按时间递增的边界编号数组：
+{"R001":["B12","B18"],"R002":["B41"]}
+
+窗口只需一条字幕时返回空数组。不要代码块，不要解释，不要遗漏任务。"""
 
 DEFAULT_PROTECTED_TERMS = (
     "产品信息", "获客体系", "获客系统", "获客视频", "企业微信", "视频号", "左上角", "左下角",
@@ -95,9 +114,11 @@ DEPENDENCY_LEFT_WORDS = (
     "解决", "搭建", "变成", "成为", "进行", "交给", "批量",
     "完全", "根本", "完全不", "根本不", "还不", "并不", "非常", "特别",
     "已经", "正在", "愿意", "感觉", "真正",
-    "可以", "能够", "才能", "应该", "必须", "最好", "最该", "该", "想要", "很有", "会很有",
+    "可以", "能够", "能", "会", "要", "想", "亲自", "才能", "应该", "必须",
+    "最好", "最该", "该", "想要", "很有", "会很有",
     "没有", "如果", "有时候", "还", "都", "就",
-    "找", "用", "做", "买", "挂载",
+    "因为", "所以", "但是", "可是", "然后", "虽然", "而且",
+    "找", "用", "做", "买", "挂载", "变",
 )
 
 DEPENDENCY_CLOSED_SUFFIXES = (
@@ -398,6 +419,8 @@ def _has_open_transitive_aspect_tail(left_context: str, right_prefix: str) -> bo
 
 def _has_open_dependency_tail(text: str) -> bool:
     stripped = text.strip()
+    if any(stripped.endswith(word) for word in DEPENDENCY_LEFT_WORDS):
+        return True
     if not stripped or stripped[-1] not in DEPENDENCY_LEFT_TAILS:
         return False
     if stripped.endswith("的") and re.search(
@@ -451,14 +474,50 @@ def _lexical_protected_breaks(
             protect_span(found, found + len(term))
             search_from = found + max(1, len(term))
 
+    # Dictionary segmentation is used only to hide boundaries inside ordinary
+    # lexical words. It never creates a caption boundary or edits text.
+    try:
+        for word, char_start, char_end in _jieba_tokenizer().tokenize(
+            full_text,
+            mode="default",
+            HMM=False,
+        ):
+            if len(str(word).strip()) > 1:
+                protect_span(int(char_start), int(char_end))
+    except (ImportError, OSError, TypeError, ValueError):
+        pass
+
     for match in re.finditer(r"[A-Za-z][A-Za-z0-9._+-]*", full_text):
         protect_span(match.start(), match.end())
     unit_pattern = (
-        r"\d+(?:\.\d+)?(?:%|％|万|亿|元|块|秒|分钟|小时|天|个|家|条|次|"
+        r"\d+(?:\.\d+)?(?:%|％|万|亿|元|块|秒钟|秒|分钟|小时|天|个|家|条|次|"
         r"岁|年|月|日|公斤|千克|kg|g|mb|gb|fps|px)"
     )
     for match in re.finditer(unit_pattern, full_text, flags=re.IGNORECASE):
         protect_span(match.start(), match.end())
+
+    # Sentence particles belong to the word or phrase immediately before
+    # them. Exposing a boundary immediately before a standalone particle lets
+    # the model produce fragments such as “重塑 / 了他们的获客体系”.
+    for index in range(len(pieces) - 1):
+        if pieces[index + 1].strip() in {
+            "了", "着", "过", "的", "地", "得", "啊", "呢", "吗", "吧",
+        }:
+            protected.add(index)
+        if (
+            pieces[index].strip() == "的"
+            and index > 0
+            and re.search(
+                r"(?:我|你|您|他|她|它|我们|你们|他们|她们|它们|自己)$",
+                "".join(pieces[max(0, index - 3) : index]),
+            )
+        ):
+            protected.add(index)
+        if re.search(
+            r"(?:我|你|您|他|她|它|我们|你们|他们|她们|它们|自己)的$",
+            pieces[index].strip(),
+        ):
+            protected.add(index)
 
     # Two separately timed, identical ASCII tokens may be two grammatical
     # occurrences ("告诉 AI，AI 能……"). Jieba sees the concatenated text as one
@@ -1010,7 +1069,8 @@ def _caption_boundary_addition_source(
         "修饰语与中心词、动词与必要宾语，也不能让下一条以依附前文的单字开头。\n"
         "在返回编号前，必须用每个候选分别还原左右两条字幕并朗读；只选择左右两条都自然、"
         "观众单独看到也能理解当前表达任务的编号。\n"
-        "只返回需要新增的 B 编号，每行一个。禁止重复旧编号，禁止返回原文、JSON、解释或 NO_BREAK。\n"
+        "只返回需要新增的 B 编号。禁止重复旧编号，禁止返回原文或解释。\n"
+        "输出格式只能是一个 JSON 对象，例如：{\"caption_ends\":[\"B7\",\"B19\"]}\n"
         f"超限错误：\n{error_text}\n\n"
         f"第一次完整编号列表：\n{previous_response}\n\n"
         f"完整原文与全部合法边界：\n{original_source}"
@@ -1047,6 +1107,7 @@ def plan_verified_captions(
     base_url: str,
     api_key: str,
     fast_model: str,
+    reasoning_model: str | None = None,
     timeout: float = 60.0,
     cache_dir: str | Path | None = None,
     layout: dict[str, Any] | None = None,
@@ -1059,8 +1120,9 @@ def plan_verified_captions(
     """Plan captions for an already verified transcript without semantic editing.
 
     The input text and token identities are treated as final.  This is the only
-    entry point used by editor reflow, so a reflow can never invoke Pro, change a
-    correction, or create a new deletion.
+    entry point used by editor reflow. It may use the configured Pro model for
+    boundary selection, but never reruns semantic editing, changes a correction,
+    or creates a new deletion.
     """
     if not base_url or not fast_model or not api_key or not tokens:
         return _empty_analysis("not_configured")
@@ -1072,7 +1134,7 @@ def plan_verified_captions(
         base_url=base_url,
         api_key=api_key,
         fast_model=fast_model,
-        reasoning_model=fast_model,
+        reasoning_model=reasoning_model or fast_model,
         timeout=timeout,
         layout=layout,
         style=style,
@@ -1228,11 +1290,6 @@ def _materialize_exact_markdown_captions(
         if width and height
         else None
     )
-    hard_width = float(
-        layout.get("hard_width_px")
-        or (context.hard_width if context is not None else 0.0)
-        or 0.0
-    )
     captions: list[dict[str, Any]] = []
     constraint_errors: list[str] = []
     start_i = 0
@@ -1250,9 +1307,25 @@ def _materialize_exact_markdown_captions(
             issue_parts.append(
                 f"有 {visible_characters} 个可见字符，超过 {MAX_AUTO_CAPTION_CHARACTERS} 字硬上限"
             )
-        if hard_width and measured > hard_width + 0.5:
+        collision_boundaries = [
+            token_index
+            for token_index in range(start_i, end_i)
+            if (
+                (left_text := str(tokens[token_index].get("text") or "").strip())
+                and left_text.casefold()
+                == str(tokens[token_index + 1].get("text") or "").strip().casefold()
+                and re.fullmatch(
+                    r"[A-Za-z][A-Za-z0-9._+-]*",
+                    left_text,
+                )
+            )
+        ]
+        if collision_boundaries:
             issue_parts.append(
-                f"真实宽度 {measured:.1f}px，超过 {hard_width:.1f}px"
+                "包含两个分别计时但显示时粘连的相同英文缩写，"
+                + "必须在 "
+                + "、".join(f"B{value + 1}" for value in collision_boundaries)
+                + " 处分开"
             )
         if issue_parts:
             internal_boundaries = [
@@ -1321,13 +1394,10 @@ def _materialize_exact_markdown_captions(
         "caption_coverage": 1.0,
         "caption_token_count": len(tokens),
         "deleted_token_count": 0,
-        "pixel_overflows": sum(
-            int(
-                hard_width
-                and float(caption.get("width_px") or 0) > hard_width + 0.5
-            )
-            for caption in captions
-        ),
+        # Width remains visible in diagnostics/previews, but it is no longer a
+        # production caption constraint. The fixed 11-character limit is the
+        # only display-capacity gate.
+        "pixel_overflows": 0,
         "character_overflows": sum(
             int(
                 visible_caption_character_count(
@@ -1377,6 +1447,165 @@ def _materialize_exact_markdown_captions(
     }
 
 
+def _caption_boundary_pause_ms(tokens: list[dict[str, Any]], after_i: int) -> int:
+    if after_i < 0 or after_i + 1 >= len(tokens):
+        return 0
+    explicit = int(float(tokens[after_i].get("pause_after_ms") or 0))
+    if explicit > 0:
+        return explicit
+    return max(
+        0,
+        round(
+            (
+                float(tokens[after_i + 1].get("start") or 0)
+                - float(tokens[after_i].get("end") or 0)
+            )
+            * 1000
+        ),
+    )
+
+
+def _caption_local_repair_windows(
+    caption_result: dict[str, Any],
+    tokens: list[dict[str, Any]],
+    layout: dict[str, Any],
+    *,
+    style: dict[str, Any] | None,
+    width: int | None,
+    height: int | None,
+) -> list[dict[str, Any]]:
+    """Find bounded review windows without choosing a semantic replacement."""
+    captions = list(caption_result.get("captions") or [])
+    if not captions:
+        return []
+    context = (
+        build_layout_context(style or {}, int(width), int(height))
+        if width and height
+        else None
+    )
+    hard_width = float(
+        layout.get("hard_width_px")
+        or (context.hard_width if context is not None else 0.0)
+        or 0.0
+    )
+    flagged: dict[int, set[str]] = {}
+
+    def flag(index: int, reason: str) -> None:
+        if 0 <= index < len(captions):
+            flagged.setdefault(index, set()).add(reason)
+
+    for index, caption in enumerate(captions):
+        text = str(caption.get("display_text") or "").strip()
+        measured = float(caption.get("width_px") or 0.0)
+        if visible_caption_character_count(text) > MAX_AUTO_CAPTION_CHARACTERS:
+            flag(index, "超过11字硬上限")
+        if hard_width and measured > hard_width + 0.5:
+            flag(index, "超过真实像素宽度")
+        source_range = list(caption.get("source_indices") or [])
+        if len(source_range) == 2:
+            for token_index in range(
+                int(source_range[0]),
+                min(int(source_range[1]), len(tokens) - 1),
+            ):
+                left_token_text = str(
+                    tokens[token_index].get("text") or ""
+                ).strip()
+                right_token_text = str(
+                    tokens[token_index + 1].get("text") or ""
+                ).strip()
+                if (
+                    left_token_text
+                    and left_token_text.casefold()
+                    == right_token_text.casefold()
+                    and re.fullmatch(
+                        r"[A-Za-z][A-Za-z0-9._+-]*",
+                        left_token_text,
+                    )
+                ):
+                    flag(
+                        index,
+                        "相邻相同英文缩写必须分开显示，避免视觉上粘成一个错误单词",
+                    )
+
+    # Do not turn grammatical preferences into repair tasks here. Flash owns
+    # semantic segmentation; the program only reopens a window for objective
+    # physical invalidity (length/width) or the unambiguous visual collision
+    # of two separately timed identical ASCII tokens. This avoids reprocessing
+    # an otherwise valid whole transcript through dozens of heuristic windows.
+
+    if not flagged:
+        return []
+
+    groups: list[list[int]] = []
+    for index in sorted(flagged):
+        if not groups or index > groups[-1][-1] + 1:
+            groups.append([index])
+        else:
+            groups[-1].append(index)
+
+    expanded: list[tuple[int, int]] = []
+    for group in groups:
+        # Two captions of context on either side keeps the boundary that
+        # actually caused the fragment editable. With only one, a split such
+        # as “亲自 / 出镜” could become the frozen edge of the next window.
+        start = max(0, group[0] - 2)
+        end = min(len(captions) - 1, group[-1] + 2)
+        if expanded and start <= expanded[-1][1]:
+            expanded[-1] = (expanded[-1][0], max(expanded[-1][1], end))
+        else:
+            expanded.append((start, end))
+
+    # A run of fragmented captions can otherwise merge into one film-sized
+    # "local" task. Keep each task cognitively small while still batching all
+    # tasks into one API request.
+    bounded_windows: list[tuple[int, int]] = []
+    for range_start, range_end in expanded:
+        cursor = range_start
+        while cursor <= range_end:
+            bounded_end = min(range_end, cursor + 4)
+            bounded_windows.append((cursor, bounded_end))
+            cursor = bounded_end + 1
+    expanded = bounded_windows
+
+    windows: list[dict[str, Any]] = []
+    for number, (caption_start, caption_end) in enumerate(expanded, start=1):
+        window_captions = captions[caption_start : caption_end + 1]
+        start_i = int(window_captions[0]["source_indices"][0])
+        end_i = int(window_captions[-1]["source_indices"][-1])
+        reasons = sorted(
+            {
+                reason
+                for index in range(caption_start, caption_end + 1)
+                for reason in flagged.get(index, set())
+            }
+        )
+        windows.append(
+            {
+                "repair_id": f"R{number:03d}",
+                "caption_range": [caption_start, caption_end],
+                "token_range": [start_i, end_i],
+                "reasons": reasons,
+                "current_texts": [
+                    str(caption.get("display_text") or "")
+                    for caption in window_captions
+                ],
+            }
+        )
+    return windows
+
+
+def _strip_json_fence(value: str) -> str:
+    text = str(value or "").strip()
+    if not text.startswith("```"):
+        return text
+    lines = text.splitlines()
+    if lines and lines[0].startswith("```"):
+        lines = lines[1:]
+    if lines and lines[-1].strip() == "```":
+        lines = lines[:-1]
+    return "\n".join(lines).strip()
+
+
 def _finalize_caption_boundaries_v1(
     *,
     source_tokens: list[dict[str, Any]],
@@ -1405,6 +1634,8 @@ def _finalize_caption_boundaries_v1(
     started: float,
 ) -> dict[str, Any]:
     protocol = "caption-boundaries-v1"
+    caption_model = reasoning_model or fast_model
+    caption_stage = "Pro · 字幕断句"
     physical, caption_tokens = build_holistic_request(
         retained_tokens,
         layout=layout,
@@ -1423,23 +1654,25 @@ def _finalize_caption_boundaries_v1(
         pause_marker_ms=80,
         forbidden_after_indices=protected_breaks,
     )
-    hard_width = float(layout_capacity.get("hard_width_px") or 0.0)
     total_visible_characters = visible_caption_character_count(
         "".join(str(token.get("text") or "") for token in caption_tokens)
     )
-    minimum_caption_count = max(
-        1,
-        math.ceil(total_visible_characters / MAX_AUTO_CAPTION_CHARACTERS),
-    )
-    minimum_boundary_count = minimum_caption_count - 1
+    clean_transcript_parts: list[str] = []
+    for token_index, token in enumerate(caption_tokens):
+        clean_transcript_parts.append(str(token.get("text") or ""))
+        if token_index < len(caption_tokens) - 1:
+            pause_ms = _caption_boundary_pause_ms(caption_tokens, token_index)
+            if pause_ms >= 80:
+                clean_transcript_parts.append(f"[{pause_ms / 1000:.1f}s]")
+    clean_transcript = "".join(clean_transcript_parts)
     caption_source = (
         f"协议：{protocol}\n"
-        f"全文共有 {total_visible_characters} 个可见字符；"
-        f"至少需要 {minimum_caption_count} 条字幕，"
-        f"因此 caption_ends 至少返回 {minimum_boundary_count} 个边界。\n"
-        f"硬约束：每条最多 {MAX_AUTO_CAPTION_CHARACTERS} 个可见字符；"
-        f"真实像素宽度不得超过 {hard_width:.1f}px。\n"
-        "以下是已经清理的完整口播。文字不可改写；只选择已有 B 编号：\n"
+        f"全文共有 {total_visible_characters} 个可见字符。"
+        "不要追求固定字幕数量；只按真实停顿、自然语义和容量选择必要边界。\n"
+        f"硬约束：每条最多 {MAX_AUTO_CAPTION_CHARACTERS} 个可见字符。\n"
+        "连续口播（只用于理解语义和节奏，不从这里复制文字或创造边界）：\n"
+        + clean_transcript
+        + "\n\n边界定位稿（只从这里选择已有 B 编号）：\n"
         + boundary_transcript
     )
     chunk_ranges: list[tuple[int, int]] = []
@@ -1502,7 +1735,7 @@ def _finalize_caption_boundaries_v1(
     )
     cache_key = _cache_key(
         f"{MARKDOWN_CAPTION_PROMPT_VERSION}:{protocol}",
-        fast_model or reasoning_model,
+        caption_model,
         {
             "caption_tokens": [
                 {
@@ -1518,17 +1751,17 @@ def _finalize_caption_boundaries_v1(
             "semantic_response_sha256": hashlib.sha256(
                 semantic_raw.encode("utf-8")
             ).hexdigest(),
-            "model": fast_model or reasoning_model,
+            "model": caption_model,
             "prompt": caption_prompt,
-            "layout": layout_capacity,
-            "style": style or {},
-            "width": width,
-            "height": height,
             "protected_breaks": sorted(protected_breaks),
         },
     )
 
-    def parse_and_materialize(raw: str) -> tuple[dict[str, Any], dict[str, Any]]:
+    def parse_and_materialize(
+        raw: str,
+        *,
+        allow_constraint_draft: bool = False,
+    ) -> tuple[dict[str, Any], dict[str, Any]]:
         markup = parse_caption_boundary_ids(raw, boundary_map)
         failures = list(markup.get("line_failures") or [])
         if failures:
@@ -1537,13 +1770,6 @@ def _finalize_caption_boundaries_v1(
                 for row in failures
             )
             raise ValueError(details)
-        selected_count = len(markup.get("selected_boundary_ids") or [])
-        if selected_count < minimum_boundary_count:
-            raise ValueError(
-                "caption_ends 数量不足："
-                f"全文至少需要 {minimum_boundary_count} 个边界，"
-                f"实际只返回 {selected_count} 个"
-            )
         result = _materialize_exact_markdown_captions(
             [int(value) for value in markup.get("caption_ends", [])],
             caption_tokens,
@@ -1553,9 +1779,708 @@ def _finalize_caption_boundaries_v1(
             height=height,
             forbidden_after_indices=protected_breaks,
             reject_obvious_boundary_errors=False,
-            allow_constraint_draft=False,
+            allow_constraint_draft=allow_constraint_draft,
         )
         return markup, result
+
+    def request_overflow_additions(
+        markup: dict[str, Any],
+        draft_result: dict[str, Any],
+    ) -> tuple[str, dict[str, Any], dict[str, Any], dict[str, Any], str]:
+        tasks: list[dict[str, Any]] = []
+        task_choices: dict[str, dict[str, list[int]]] = {}
+
+        def verified_choice_plans(start_i: int, end_i: int) -> list[dict[str, Any]]:
+            min_segments: dict[int, int] = {end_i + 1: 0}
+            transitions: dict[int, list[int]] = {}
+            for cursor in range(end_i, start_i - 1, -1):
+                candidates: list[tuple[int, int]] = []
+                for candidate_end in range(cursor, end_i + 1):
+                    if candidate_end < end_i and candidate_end in protected_breaks:
+                        continue
+                    candidate_text = "".join(
+                        str(token.get("text") or "")
+                        for token in caption_tokens[cursor : candidate_end + 1]
+                    )
+                    if (
+                        visible_caption_character_count(candidate_text)
+                        > MAX_AUTO_CAPTION_CHARACTERS
+                    ):
+                        break
+                    remaining = min_segments.get(candidate_end + 1)
+                    if remaining is not None:
+                        candidates.append((1 + remaining, candidate_end))
+                if not candidates:
+                    continue
+                best = min(value for value, _ in candidates)
+                min_segments[cursor] = best
+                best_ends = [end for value, end in candidates if value == best]
+                remaining_visible = visible_caption_character_count(
+                    "".join(
+                        str(token.get("text") or "")
+                        for token in caption_tokens[cursor : end_i + 1]
+                    )
+                )
+                target = remaining_visible / max(1, best)
+                best_ends.sort(
+                    key=lambda value: (
+                        abs(
+                            visible_caption_character_count(
+                                "".join(
+                                    str(token.get("text") or "")
+                                    for token in caption_tokens[cursor : value + 1]
+                                )
+                            )
+                            - target
+                        ),
+                        value,
+                    )
+                )
+                transitions[cursor] = best_ends
+            if start_i not in min_segments:
+                raise ValueError(
+                    f"字幕片段 token {start_i}-{end_i} 没有满足11字上限的物理路径"
+                )
+
+            raw_paths: list[list[int]] = []
+
+            def collect(cursor: int, selected: list[int]) -> None:
+                if len(raw_paths) >= 256:
+                    return
+                if cursor > end_i:
+                    raw_paths.append(list(selected))
+                    return
+                for candidate_end in transitions.get(cursor, []):
+                    next_selected = selected
+                    if candidate_end < end_i:
+                        next_selected = [*selected, candidate_end]
+                    collect(candidate_end + 1, next_selected)
+
+            collect(start_i, [])
+            if not raw_paths:
+                raise ValueError(
+                    f"字幕片段 token {start_i}-{end_i} 没有可执行的11字完整断法"
+                )
+            if len(raw_paths) > 24:
+                selected_indices = sorted(
+                    {
+                        round(index * (len(raw_paths) - 1) / 23)
+                        for index in range(24)
+                    }
+                )
+                raw_paths = [raw_paths[index] for index in selected_indices]
+
+            choices: list[dict[str, Any]] = []
+            for choice_index, path in enumerate(raw_paths, start=1):
+                caption_start = start_i
+                captions: list[str] = []
+                for caption_end in [*path, end_i]:
+                    captions.append(
+                        "".join(
+                            str(token.get("text") or "")
+                            for token in caption_tokens[
+                                caption_start : caption_end + 1
+                            ]
+                        )
+                    )
+                    caption_start = caption_end + 1
+                if any(
+                    visible_caption_character_count(value)
+                    > MAX_AUTO_CAPTION_CHARACTERS
+                    for value in captions
+                ):
+                    raise AssertionError("已验证字幕候选出现超过11字的片段")
+                choices.append(
+                    {
+                        "choice_id": f"P{choice_index:03d}",
+                        "caption_ends": [f"B{value + 1}" for value in path],
+                        "captions": captions,
+                    }
+                )
+            return choices
+
+        for caption_index, caption in enumerate(
+            draft_result.get("captions") or [], start=1
+        ):
+            text = str(caption.get("display_text") or caption.get("text") or "")
+            source_indices = list(caption.get("source_indices") or [])
+            if len(source_indices) < 2:
+                continue
+            if visible_caption_character_count(text) <= MAX_AUTO_CAPTION_CHARACTERS:
+                continue
+            start_i, end_i = int(source_indices[0]), int(source_indices[-1])
+            owned = caption_tokens[start_i : end_i + 1]
+            local_forbidden = {
+                index - start_i
+                for index in protected_breaks
+                if start_i <= index < end_i
+            }
+            local_source, local_map = build_caption_boundary_source(
+                owned,
+                pause_marker_ms=80,
+                forbidden_after_indices=local_forbidden,
+                boundary_index_offset=start_i,
+            )
+            repair_id = f"R{caption_index:04d}"
+            choices = verified_choice_plans(start_i, end_i)
+            task_choices[repair_id] = {
+                str(choice["choice_id"]): [
+                    int(value[1:]) - 1 for value in choice["caption_ends"]
+                ]
+                for choice in choices
+            }
+            before = "".join(
+                str(token.get("text") or "")
+                for token in caption_tokens[max(0, start_i - 8) : start_i]
+            )
+            after = "".join(
+                str(token.get("text") or "")
+                for token in caption_tokens[end_i + 1 : end_i + 9]
+            )
+            tasks.append(
+                {
+                    "repair_id": repair_id,
+                    "before": before,
+                    "text_with_boundaries": local_source,
+                    "after": after,
+                    "visible_characters": visible_caption_character_count(text),
+                    "physical_minimum_captions": len(choices[0]["captions"]),
+                    "choices": choices,
+                }
+            )
+        if not tasks:
+            raise ValueError("字幕补断点没有可修复的11字超限任务")
+        addition_source = json.dumps(
+            {
+                "protocol": "caption-overflow-batch-v1",
+                "max_visible_characters": MAX_AUTO_CAPTION_CHARACTERS,
+                "repair_tasks": tasks,
+            },
+            ensure_ascii=False,
+            separators=(",", ":"),
+        )
+        addition_raw, addition_trace = call_markdown_model(
+            base_url,
+            api_key=api_key,
+            model=caption_model,
+            system_prompt=CAPTION_OVERFLOW_BATCH_PROMPT,
+            source_text=addition_source,
+            timeout=timeout,
+            reasoning_effort="disabled",
+            stage="Pro · 字幕11字补断点",
+            empty_retries=0,
+        )
+        try:
+            payload = loads_json(_strip_json_fence(addition_raw), "Pro 字幕11字批量补断")
+        except RuntimeError as exc:
+            failure = ValueError(str(exc))
+            failure.trace = addition_trace
+            failure.source_text = addition_source
+            raise failure from exc
+        if not isinstance(payload, dict):
+            failure = ValueError("字幕批量补断必须返回JSON对象")
+            failure.trace = addition_trace
+            failure.source_text = addition_source
+            raise failure
+        expected_ids = set(task_choices)
+        returned_ids = {str(key) for key in payload}
+        if returned_ids != expected_ids:
+            missing = sorted(expected_ids - returned_ids)
+            extra = sorted(returned_ids - expected_ids)
+            failure = ValueError(
+                f"字幕批量补断任务不完整：缺失={missing}，额外={extra}"
+            )
+            failure.trace = addition_trace
+            failure.source_text = addition_source
+            raise failure
+        additions: list[int] = []
+        for repair_id in sorted(expected_ids):
+            choice_id = str(payload.get(repair_id) or "")
+            if choice_id not in task_choices[repair_id]:
+                failure = ValueError(
+                    f"{repair_id}返回了不存在的完整断法 {choice_id or '空值'}"
+                )
+                failure.trace = addition_trace
+                failure.source_text = addition_source
+                raise failure
+            additions.extend(task_choices[repair_id][choice_id])
+        existing = {int(value) for value in markup.get("caption_ends") or []}
+        duplicate = sorted(existing.intersection(additions))
+        if duplicate:
+            failure = ValueError(
+                "字幕补断点重复返回已有边界："
+                + "、".join(f"B{value + 1}" for value in duplicate)
+            )
+            failure.trace = addition_trace
+            failure.source_text = addition_source
+            raise failure
+        merged_ids = sorted(existing.union(additions))
+        merged_raw = json.dumps(
+            {"caption_ends": [f"B{value + 1}" for value in merged_ids]},
+            ensure_ascii=False,
+            separators=(",", ":"),
+        )
+        try:
+            final_markup, final_result = parse_and_materialize(merged_raw)
+        except ValueError as exc:
+            exc.trace = addition_trace
+            exc.source_text = addition_source
+            raise
+        return merged_raw, addition_trace, final_markup, final_result, addition_source
+
+    def request_local_repairs(
+        markup: dict[str, Any],
+        draft_result: dict[str, Any],
+        *,
+        repair_pass: int = 0,
+    ) -> tuple[
+        str,
+        dict[str, Any],
+        dict[str, Any],
+        dict[str, Any],
+        list[dict[str, Any]],
+        str,
+    ]:
+        windows = _caption_local_repair_windows(
+            draft_result,
+            caption_tokens,
+            layout_capacity,
+            style=style,
+            width=width,
+            height=height,
+        )
+        if not windows:
+            strict_raw = json.dumps(
+                {"caption_ends": list(markup.get("selected_boundary_ids") or [])},
+                ensure_ascii=False,
+                separators=(",", ":"),
+            )
+            strict_markup, strict_result = parse_and_materialize(strict_raw)
+            return (
+                strict_raw,
+                {
+                    "stage": "Flash · 字幕断句局部修复",
+                    "model": fast_model or reasoning_model,
+                    "latency_ms": 0,
+                    "usage": _empty_usage(),
+                    "raw_response": "{}",
+                    "finish_reason": "not_needed",
+                    "attempt_count": 0,
+                    "request_attempts": [],
+                    "empty_response_retries": 0,
+                },
+                strict_markup,
+                strict_result,
+                [],
+                "",
+            )
+
+        task_maps: dict[str, dict[str, int]] = {}
+        task_caption_budgets: dict[str, tuple[int, int]] = {}
+        task_sources: list[str] = []
+        hard_width_px = float(layout_capacity.get("hard_width_px") or 0.0)
+        local_layout_context = (
+            build_layout_context(style or {}, int(width), int(height))
+            if width and height
+            else None
+        )
+        for window in windows:
+            repair_id = str(window["repair_id"])
+            start_i, end_i = [int(value) for value in window["token_range"]]
+            owned = caption_tokens[start_i : end_i + 1]
+            local_forbidden = {
+                index - start_i
+                for index in protected_breaks
+                if start_i <= index < end_i
+            }
+            owned_text, owned_map = build_caption_boundary_source(
+                owned,
+                pause_marker_ms=80,
+                forbidden_after_indices=local_forbidden,
+                boundary_index_offset=start_i,
+            )
+            task_maps[repair_id] = owned_map
+            minimum_captions = 0
+            next_start = 0
+            while next_start < len(owned):
+                farthest_end: int | None = None
+                for local_end in range(next_start, len(owned)):
+                    if (
+                        local_end < len(owned) - 1
+                        and local_end in local_forbidden
+                    ):
+                        continue
+                    candidate = "".join(
+                        str(token.get("text") or "")
+                        for token in owned[next_start : local_end + 1]
+                    )
+                    if (
+                        visible_caption_character_count(candidate)
+                        > MAX_AUTO_CAPTION_CHARACTERS
+                    ):
+                        break
+                    if (
+                        hard_width_px
+                        and local_layout_context is not None
+                        and measure_text(candidate, local_layout_context)
+                        > hard_width_px + 0.5
+                    ):
+                        break
+                    farthest_end = local_end
+                if farthest_end is None:
+                    raise ValueError(
+                        f"{repair_id} 存在单个不可拆单元超过字幕物理上限"
+                    )
+                minimum_captions += 1
+                next_start = farthest_end + 1
+            maximum_captions = min(len(owned), minimum_captions + 2)
+            task_caption_budgets[repair_id] = (
+                minimum_captions,
+                maximum_captions,
+            )
+            before = "".join(
+                str(token.get("text") or "")
+                for token in caption_tokens[max(0, start_i - 16) : start_i]
+            )
+            after = "".join(
+                str(token.get("text") or "")
+                for token in caption_tokens[end_i + 1 : end_i + 17]
+            )
+            task_sources.append(
+                "\n".join(
+                    [
+                        repair_id,
+                        "问题：" + "；".join(window.get("reasons") or []),
+                        f"硬约束：最多 {MAX_AUTO_CAPTION_CHARACTERS} 字，"
+                        f"真实像素不超过 {hard_width_px:.1f}px。",
+                        f"数量约束：该窗口物理上最少需要 {minimum_captions} 条字幕；"
+                        f"建议返回 {minimum_captions}–{maximum_captions} 条字幕，"
+                        f"但只硬性要求不少于 {minimum_captions} 条；"
+                        "不要为了满足建议上限牺牲自然断句。",
+                        "只读前文：" + (before or "无"),
+                        "待修窗口：" + owned_text,
+                        "当前断法：" + " / ".join(window.get("current_texts") or []),
+                        "只读后文：" + (after or "无"),
+                    ]
+                )
+            )
+        repair_source = (
+            f"协议：caption-local-repair-v1，共 {len(windows)} 个互不重叠窗口。\n"
+            "只返回每个 repair_id 对应的窗口内部边界；窗口末尾和窗口外边界已经冻结。\n\n"
+            + "\n\n".join(task_sources)
+        )
+        use_pro_fallback = repair_pass >= 2 and bool(reasoning_model)
+        repair_model = (
+            reasoning_model if use_pro_fallback else fast_model or reasoning_model
+        )
+        repair_stage = (
+            "Pro · 字幕断句最终疑难修复"
+            if use_pro_fallback
+            else "Flash · 字幕断句局部修复"
+        )
+        repair_raw, repair_trace = call_markdown_model(
+            base_url,
+            api_key=api_key,
+            model=repair_model,
+            system_prompt=CAPTION_LOCAL_REPAIR_PROMPT,
+            source_text=repair_source,
+            timeout=timeout,
+            reasoning_effort="medium" if use_pro_fallback else "disabled",
+            stage=repair_stage,
+            empty_retries=1,
+        )
+        payload_text = _strip_json_fence(repair_raw)
+        if payload_text.startswith("{") and not payload_text.endswith("}"):
+            payload_text += "}"
+        try:
+            payload = loads_json(payload_text, "Flash 字幕断句局部修复")
+        except RuntimeError as exc:
+            raise ValueError(str(exc)) from exc
+        if not isinstance(payload, dict):
+            raise ValueError("局部修复必须返回 JSON 对象")
+        expected_ids = {str(window["repair_id"]) for window in windows}
+        returned_ids = {str(key) for key in payload}
+        if returned_ids != expected_ids:
+            missing = sorted(expected_ids - returned_ids)
+            extra = sorted(returned_ids - expected_ids)
+            raise ValueError(
+                f"局部修复任务不完整：缺失={missing}，额外={extra}"
+            )
+
+        selected = {
+            int(value) for value in list(markup.get("caption_ends") or [])
+        }
+        for window in windows:
+            repair_id = str(window["repair_id"])
+            start_i, end_i = [int(value) for value in window["token_range"]]
+            values = payload.get(repair_id)
+            if not isinstance(values, list):
+                raise ValueError(f"{repair_id} 必须返回边界编号数组")
+            minimum_captions, maximum_captions = task_caption_budgets[repair_id]
+            returned_caption_count = len(values) + 1
+            if returned_caption_count < minimum_captions:
+                raise ValueError(
+                    f"{repair_id} 返回了 {returned_caption_count} 条字幕，"
+                    f"物理上至少需要 {minimum_captions} 条"
+                )
+            local_raw = json.dumps(
+                {"caption_ends": values},
+                ensure_ascii=False,
+                separators=(",", ":"),
+            )
+            parsed = parse_caption_boundary_ids(local_raw, task_maps[repair_id])
+            failures = list(parsed.get("line_failures") or [])
+            if failures:
+                details = "；".join(
+                    str(row.get("reason") or "格式错误") for row in failures
+                )
+                raise ValueError(f"{repair_id} 无法执行：{details}")
+            local_ends = [
+                int(value) - start_i for value in parsed.get("caption_ends", [])
+            ]
+            local_forbidden = {
+                index - start_i
+                for index in protected_breaks
+                if start_i <= index < end_i
+            }
+            _materialize_exact_markdown_captions(
+                local_ends,
+                caption_tokens[start_i : end_i + 1],
+                layout_capacity,
+                style=style,
+                width=width,
+                height=height,
+                forbidden_after_indices=local_forbidden,
+                reject_obvious_boundary_errors=False,
+                # A local model choice may still miss one required physical
+                # boundary. Keep it as a draft so the merged plan reaches the
+                # deterministic audit and physical-candidate chooser below.
+                # The final plan is still parsed strictly before it can ship.
+                allow_constraint_draft=True,
+            )
+            selected = {
+                value for value in selected if not (start_i <= value < end_i)
+            }
+            selected.update(int(value) for value in parsed.get("caption_ends", []))
+
+        final_ids = [f"B{value + 1}" for value in sorted(selected)]
+        final_raw = json.dumps(
+            {"caption_ends": final_ids},
+            ensure_ascii=False,
+            separators=(",", ":"),
+        )
+        final_markup, final_result = parse_and_materialize(
+            final_raw,
+            allow_constraint_draft=True,
+        )
+        final_errors = list(
+            (final_result.get("validation") or {}).get("errors") or []
+        )
+        remaining_windows = _caption_local_repair_windows(
+            final_result,
+            caption_tokens,
+            layout_capacity,
+            style=style,
+            width=width,
+            height=height,
+        )
+        if final_errors or remaining_windows:
+            if repair_pass >= 1 and final_errors:
+                # Free-form boundary generation has already failed twice (the
+                # full draft plus a focused local pass). Stop asking the model
+                # to count arbitrary B ids. Enumerate only physically legal
+                # plans and let Pro choose their semantics. A selected repair
+                # can expose a neighbouring overflow, so repeat the same
+                # deterministic audit/choice loop a few times instead of
+                # silently accepting an invalid plan.
+                candidate_result = final_result
+                candidate_raw = final_raw
+                candidate_markup = final_markup
+                candidate_traces: list[dict[str, Any]] = []
+                candidate_sources: list[dict[str, Any]] = []
+                candidate_usage = _empty_usage()
+                candidate_latency_ms = 0
+                candidate_api_calls = 0
+                candidate_errors = list(final_errors)
+                for _candidate_pass in range(4):
+                    candidate_captions = list(
+                        candidate_result.get("captions") or []
+                    )
+                    final_audit = detect_caption_sequence_risks(
+                        caption_tokens,
+                        candidate_captions,
+                        hard_width_px=float(
+                            layout_capacity.get("hard_width_px") or 0.0
+                        ),
+                    )
+                    hard_issues = [
+                        issue
+                        for issue in list(
+                            final_audit.get("actionable_issues") or []
+                        )
+                        if _is_hard_caption_issue(issue)
+                    ]
+                    if not hard_issues:
+                        candidate_markup, candidate_result = (
+                            parse_and_materialize(candidate_raw)
+                        )
+                        candidate_errors = []
+                        break
+                    candidate_repair = repair_caption_sequence_batch(
+                        caption_tokens,
+                        candidate_captions,
+                        hard_issues,
+                        base_url=base_url,
+                        api_key=api_key,
+                        model=reasoning_model or fast_model,
+                        reasoning_model=None,
+                        timeout=min(timeout, 120.0),
+                        reasoning_effort="medium",
+                        layout=layout_capacity,
+                        style=style,
+                        width=width,
+                        height=height,
+                        forbidden_boundary_ends=protected_breaks,
+                    )
+                    candidate_sources.append(
+                        dict(candidate_repair.get("request_source") or {})
+                    )
+                    candidate_traces.extend(
+                        list(candidate_repair.get("decision_traces") or [])
+                    )
+                    repair_usage = dict(candidate_repair.get("usage") or {})
+                    candidate_usage = {
+                        key: int(candidate_usage.get(key, 0) or 0)
+                        + int(repair_usage.get(key, 0) or 0)
+                        for key in (
+                            "prompt_tokens",
+                            "completion_tokens",
+                            "total_tokens",
+                        )
+                    }
+                    candidate_latency_ms += int(
+                        candidate_repair.get("latency_ms") or 0
+                    )
+                    candidate_api_calls += int(
+                        candidate_repair.get("api_calls") or 0
+                    )
+                    if candidate_repair.get("failures"):
+                        raise ValueError(
+                            "物理合法候选选择失败："
+                            + str(candidate_repair["failures"][:3])
+                        )
+                    refined = apply_caption_sequence_repairs(
+                        caption_tokens,
+                        candidate_captions,
+                        candidate_repair,
+                        layout=layout_capacity,
+                        style=style,
+                        width=width,
+                        height=height,
+                    )
+                    selected_ids = [
+                        f"B{int(caption['source_indices'][-1]) + 1}"
+                        for caption in refined[:-1]
+                    ]
+                    candidate_raw = json.dumps(
+                        {"caption_ends": selected_ids},
+                        ensure_ascii=False,
+                        separators=(",", ":"),
+                    )
+                    candidate_markup, candidate_result = parse_and_materialize(
+                        candidate_raw,
+                        allow_constraint_draft=True,
+                    )
+                    candidate_errors = list(
+                        (candidate_result.get("validation") or {}).get(
+                            "errors"
+                        )
+                        or []
+                    )
+                if candidate_errors:
+                    raise ValueError(
+                        "物理合法候选选择后仍未通过硬约束："
+                        + "；".join(candidate_errors)
+                    )
+                candidate_trace = {
+                    "stage": "Pro · 物理合法字幕候选选择",
+                    "model": reasoning_model or fast_model,
+                    "latency_ms": candidate_latency_ms,
+                    "usage": candidate_usage,
+                    "raw_response": json.dumps(
+                        {"passes": candidate_traces},
+                        ensure_ascii=False,
+                    ),
+                    "finish_reason": "physical_candidate_selection",
+                    "attempt_count": candidate_api_calls,
+                    "request_attempts": candidate_traces,
+                    "empty_response_retries": 0,
+                }
+                merged_trace = _merge_markdown_stage_trace(
+                    repair_trace,
+                    candidate_trace,
+                    repair_reason="；".join(final_errors),
+                    repair_category="hard_validation",
+                )
+                return (
+                    candidate_raw,
+                    merged_trace,
+                    candidate_markup,
+                    candidate_result,
+                    windows,
+                    repair_source
+                    + "\n\n--- 物理合法候选选择 ---\n"
+                    + json.dumps(candidate_sources, ensure_ascii=False),
+                )
+            if repair_pass >= 2:
+                # These remaining windows are semantic advisories only. Pro
+                # has already made the final semantic choice and the strict
+                # physical checks above passed, so the program must not veto
+                # it with local language heuristics.
+                final_markup, final_result = parse_and_materialize(final_raw)
+                return (
+                    final_raw,
+                    repair_trace,
+                    final_markup,
+                    final_result,
+                    windows,
+                    repair_source,
+                )
+            (
+                second_raw,
+                second_trace,
+                second_markup,
+                second_result,
+                second_windows,
+                second_source,
+            ) = request_local_repairs(
+                final_markup,
+                final_result,
+                repair_pass=repair_pass + 1,
+            )
+            merged_trace = _merge_markdown_stage_trace(
+                repair_trace,
+                second_trace,
+                repair_reason="；".join(final_errors),
+                repair_category="hard_validation",
+            )
+            return (
+                second_raw,
+                merged_trace,
+                second_markup,
+                second_result,
+                [*windows, *second_windows],
+                repair_source + "\n\n--- 第二轮剩余窗口 ---\n" + second_source,
+            )
+        final_markup, final_result = parse_and_materialize(final_raw)
+        return (
+            final_raw,
+            repair_trace,
+            final_markup,
+            final_result,
+            windows,
+            repair_source,
+        )
 
     def request_chunked_boundaries() -> tuple[
         str, dict[str, Any], dict[str, Any], dict[str, Any], str, int
@@ -1597,16 +2522,10 @@ def _finalize_caption_boundaries_v1(
             owned_visible = visible_caption_character_count(
                 "".join(str(token.get("text") or "") for token in owned)
             )
-            owned_minimum_captions = max(
-                1,
-                math.ceil(owned_visible / MAX_AUTO_CAPTION_CHARACTERS),
-            )
             chunk_source = (
                 f"协议：{protocol}；这是超长文稿的第 {chunk_index}/{len(chunk_ranges)} 块。\n"
-                f"本块共有 {owned_visible} 个可见字符，至少需要 "
-                f"{owned_minimum_captions} 条字幕。\n"
-                f"硬约束：每条最多 {MAX_AUTO_CAPTION_CHARACTERS} 个可见字符；"
-                f"真实像素宽度不得超过 {hard_width:.1f}px。\n"
+                f"本块共有 {owned_visible} 个可见字符。\n"
+                f"硬约束：每条最多 {MAX_AUTO_CAPTION_CHARACTERS} 个可见字符。\n"
                 f"只读前文（不得为它返回边界）：{before or '无'}\n"
                 f"本块负责正文：{owned_text}\n"
                 f"只读后文（不得为它返回边界）：{after or '无'}\n"
@@ -1639,16 +2558,6 @@ def _finalize_caption_boundaries_v1(
                             for row in failures
                         )
                     )
-                minimum_owned_boundaries = owned_minimum_captions - 1
-                selected_count = len(parsed.get("selected_boundary_ids") or [])
-                if terminal_id:
-                    minimum_owned_boundaries += 1
-                if selected_count < minimum_owned_boundaries:
-                    raise ValueError(
-                        "caption_ends 数量不足："
-                        f"本块至少需要 {minimum_owned_boundaries} 个边界，"
-                        f"实际只返回 {selected_count} 个"
-                    )
                 local_ends = [
                     int(value) - start_i
                     for value in parsed.get("caption_ends", [])
@@ -1671,12 +2580,12 @@ def _finalize_caption_boundaries_v1(
             raw, trace = call_markdown_model(
                 base_url,
                 api_key=api_key,
-                model=fast_model or reasoning_model,
+                model=caption_model,
                 system_prompt=caption_prompt,
                 source_text=chunk_source,
                 timeout=timeout,
                 reasoning_effort="disabled",
-                stage=f"Flash · 字幕断句（长文块 {chunk_index}）",
+                stage=f"{caption_stage}（长文块 {chunk_index}）",
                 empty_retries=1,
             )
             try:
@@ -1694,12 +2603,12 @@ def _finalize_caption_boundaries_v1(
                 raw, retry_trace = call_markdown_model(
                     base_url,
                     api_key=api_key,
-                    model=fast_model or reasoning_model,
+                    model=caption_model,
                     system_prompt=caption_prompt,
                     source_text=repair_source,
                     timeout=timeout,
                     reasoning_effort="disabled",
-                    stage=f"Flash · 字幕断句完整重试（长文块 {chunk_index}）",
+                    stage=f"{caption_stage}完整重试（长文块 {chunk_index}）",
                     empty_retries=1,
                 )
                 trace = _merge_markdown_stage_trace(
@@ -1737,8 +2646,8 @@ def _finalize_caption_boundaries_v1(
         )
         parsed, materialized = parse_and_materialize(combined_raw)
         combined_trace = {
-            "stage": "Flash · 字幕断句（长文分块）",
-            "model": fast_model or reasoning_model,
+            "stage": f"{caption_stage}（长文分块）",
+            "model": caption_model,
             "latency_ms": total_latency,
             "usage": total_usage,
             "raw_response": combined_raw,
@@ -1774,8 +2683,8 @@ def _finalize_caption_boundaries_v1(
             caption_markup, caption_result = parse_and_materialize(caption_raw)
             cache_hit = True
             caption_trace = {
-                "stage": "Flash · 字幕断句",
-                "model": fast_model or reasoning_model,
+                "stage": caption_stage,
+                "model": caption_model,
                 "latency_ms": 0,
                 "usage": _empty_usage(),
                 "raw_response": caption_raw,
@@ -1791,6 +2700,8 @@ def _finalize_caption_boundaries_v1(
     first_error = ""
     retry_source = ""
     retry_count = 0
+    overflow_repair_source = ""
+    overflow_repair_count = 0
     if not cache_hit:
         if len(chunk_ranges) > 1:
             (
@@ -1805,59 +2716,115 @@ def _finalize_caption_boundaries_v1(
             caption_raw, caption_trace = call_markdown_model(
                 base_url,
                 api_key=api_key,
-                model=fast_model or reasoning_model,
+                model=caption_model,
                 system_prompt=caption_prompt,
                 source_text=caption_source,
                 timeout=timeout,
                 reasoning_effort="disabled",
-                stage="Flash · 字幕断句",
+                stage=caption_stage,
                 empty_retries=1,
             )
             try:
                 caption_markup, caption_result = parse_and_materialize(caption_raw)
             except ValueError as exc:
                 first_error = str(exc)
-                retry_source = (
-                    "上一次 caption-boundaries-v1 结果没有通过确定性硬约束。"
-                    "请重新阅读完整原文并返回一份完整替换结果，不要只返回增量，不要解释。\n"
-                    f"全部错误：\n- {first_error}\n\n"
-                    f"上一次结果：\n{caption_raw}\n\n"
-                    f"完整原输入：\n{caption_source}"
-                )
-                repaired_raw, repaired_trace = call_markdown_model(
-                    base_url,
-                    api_key=api_key,
-                    model=fast_model or reasoning_model,
-                    system_prompt=caption_prompt,
-                    source_text=retry_source,
-                    timeout=timeout,
-                    reasoning_effort="disabled",
-                    stage="Flash · 字幕断句完整重试",
-                    empty_retries=1,
-                )
-                retry_count = 1
-                caption_trace = _merge_markdown_stage_trace(
-                    caption_trace,
-                    repaired_trace,
-                    repair_reason=first_error,
-                    repair_category="hard_validation",
-                )
-                caption_raw = repaired_raw
-                try:
-                    caption_markup, caption_result = parse_and_materialize(caption_raw)
-                except ValueError as retry_exc:
-                    failure = ValueError(
-                        "Flash 字幕断句完整重试后仍未通过硬约束："
-                        + str(retry_exc)
+                if (
+                    isinstance(exc, _CaptionBoundaryConstraintError)
+                    and exc.repair_mode == "additional_boundaries"
+                ):
+                    try:
+                        draft_markup, draft_result = parse_and_materialize(
+                            caption_raw,
+                            allow_constraint_draft=True,
+                        )
+                        (
+                            caption_raw,
+                            addition_trace,
+                            caption_markup,
+                            caption_result,
+                            overflow_repair_source,
+                        ) = request_overflow_additions(draft_markup, draft_result)
+                    except ValueError as addition_exc:
+                        failed_addition_trace = getattr(addition_exc, "trace", None)
+                        failed_addition_source = str(
+                            getattr(addition_exc, "source_text", "") or ""
+                        )
+                        failed_caption_trace = caption_trace
+                        if isinstance(failed_addition_trace, dict):
+                            failed_caption_trace = _merge_markdown_stage_trace(
+                                caption_trace,
+                                failed_addition_trace,
+                                repair_reason=first_error,
+                                repair_category="character_overflow",
+                            )
+                        failure = ValueError(
+                            "Pro 字幕超过11字补断点后仍未通过硬约束："
+                            + str(addition_exc)
+                        )
+                        failure.trace = {
+                            **failed_caption_trace,
+                            "source_text": caption_source,
+                            "first_validation_error": first_error,
+                            "overflow_repair_source": failed_addition_source,
+                            "overflow_repair_count": 1,
+                            "caption_protocol": protocol,
+                        }
+                        raise failure from addition_exc
+                    overflow_repair_count = 1
+                    caption_trace = _merge_markdown_stage_trace(
+                        caption_trace,
+                        addition_trace,
+                        repair_reason=first_error,
+                        repair_category="character_overflow",
                     )
-                    failure.trace = {
-                        **caption_trace,
-                        "source_text": caption_source,
-                        "first_validation_error": first_error,
-                        "full_retry_count": retry_count,
-                        "caption_protocol": protocol,
-                    }
-                    raise failure from retry_exc
+                    # The additional-boundary response is the only repair for
+                    # a structurally valid plan. Do not rewrite the full plan or
+                    # enter legacy candidate/window selection afterward.
+                    exc = None
+                if exc is None:
+                    pass
+                else:
+                    retry_source = (
+                        "上一次 caption-boundaries-v1 结果没有通过确定性硬约束。"
+                        "请重新阅读完整原文并返回一份完整替换结果，不要只返回增量，不要解释。\n"
+                        f"全部错误：\n- {first_error}\n\n"
+                        f"上一次结果：\n{caption_raw}\n\n"
+                        f"完整原输入：\n{caption_source}"
+                    )
+                    repaired_raw, repaired_trace = call_markdown_model(
+                        base_url,
+                        api_key=api_key,
+                        model=caption_model,
+                        system_prompt=caption_prompt,
+                        source_text=retry_source,
+                        timeout=timeout,
+                        reasoning_effort="disabled",
+                        stage=f"{caption_stage}完整重试",
+                        empty_retries=1,
+                    )
+                    retry_count = 1
+                    caption_trace = _merge_markdown_stage_trace(
+                        caption_trace,
+                        repaired_trace,
+                        repair_reason=first_error,
+                        repair_category="hard_validation",
+                    )
+                    caption_raw = repaired_raw
+                    try:
+                        caption_markup, caption_result = parse_and_materialize(caption_raw)
+                    except ValueError as retry_exc:
+                        failure = ValueError(
+                            "Pro 字幕断句完整重试后仍未通过硬约束："
+                            + str(retry_exc)
+                        )
+                        failure.trace = {
+                            **caption_trace,
+                            "source_text": caption_source,
+                            "first_validation_error": first_error,
+                            "full_retry_count": retry_count,
+                            "caption_protocol": protocol,
+                        }
+                        raise failure from retry_exc
 
         _write_cache(
             cache_dir,
@@ -1869,7 +2836,7 @@ def _finalize_caption_boundaries_v1(
                     caption_markup.get("selected_boundary_ids") or []
                 ),
                 "prompt_version": MARKDOWN_CAPTION_PROMPT_VERSION,
-                "model": fast_model or reasoning_model,
+                "model": caption_model,
             },
         )
 
@@ -1898,6 +2865,7 @@ def _finalize_caption_boundaries_v1(
                 caption_markup.get("protocol_normalization") or ""
             ),
             "full_retry_count": retry_count,
+            "overflow_repair_count": overflow_repair_count,
             "first_validation_error": first_error,
             "final_plan_cache_hit": cache_hit,
             "lexical_boundary_source": lexical_boundary_source,
@@ -1906,7 +2874,14 @@ def _finalize_caption_boundaries_v1(
             "global_boundary_repairs": 0,
             "batched_boundary_repairs": 0,
             "remaining_soft_risks": [],
-            "caption_repair_diagnostics": {},
+            "caption_repair_diagnostics": {
+                "strategy": (
+                    "ai_character_limit_additions"
+                    if overflow_repair_count
+                    else "full_plan_only"
+                ),
+                "windows": [],
+            },
         }
     )
     caption_result["validation"] = caption_validation
@@ -1917,7 +2892,7 @@ def _finalize_caption_boundaries_v1(
     caption_result["api_calls"] = int(caption_trace.get("attempt_count") or 0)
     caption_result["attempt_count"] = caption_result["api_calls"]
     caption_result["latency_ms"] = int(caption_trace.get("latency_ms") or 0)
-    caption_result["model"] = fast_model or reasoning_model
+    caption_result["model"] = caption_model
     caption_result.setdefault("layout_decision", {}).update(
         {"status": "ai", "source": protocol}
     )
@@ -1972,7 +2947,7 @@ def _finalize_caption_boundaries_v1(
         "latency_ms": int(semantic_trace.get("latency_ms") or 0),
         "models": {
             "semantic_markdown": "" if caption_only else reasoning_model or fast_model,
-            "caption_markdown": fast_model or reasoning_model,
+            "caption_markdown": caption_model,
         },
     }
     if include_debug:
@@ -2012,8 +2987,8 @@ def _finalize_caption_boundaries_v1(
         ),
         {
             "order": 1 if caption_only else 2,
-            "stage": "Flash · 字幕断句",
-            "model": fast_model or reasoning_model,
+            "stage": caption_stage,
+            "model": caption_model,
             "thinking": "disabled",
             "system_prompt": caption_prompt,
             "prompt_version": MARKDOWN_CAPTION_PROMPT_VERSION,
@@ -2025,12 +3000,24 @@ def _finalize_caption_boundaries_v1(
         debug_stages.append(
             {
                 "order": 2 if caption_only else 3,
-                "stage": "Flash · 字幕断句完整重试",
-                "model": fast_model or reasoning_model,
+                "stage": f"{caption_stage}完整重试",
+                "model": caption_model,
                 "thinking": "disabled",
                 "system_prompt": caption_prompt,
                 "prompt_version": MARKDOWN_CAPTION_PROMPT_VERSION,
                 "user_message": retry_source,
+            }
+        )
+    if overflow_repair_source:
+        debug_stages.append(
+            {
+                "order": 2 if caption_only else 3,
+                "stage": "Pro · 字幕11字补断点",
+                "model": caption_model,
+                "thinking": "disabled",
+                "system_prompt": caption_prompt,
+                "prompt_version": MARKDOWN_CAPTION_PROMPT_VERSION,
+                "user_message": overflow_repair_source,
             }
         )
     return {
@@ -3060,6 +4047,9 @@ def _analyze_anchored_markdown(
                 "full_retry_count": int(
                     failure_trace.get("full_retry_count") or 0
                 ),
+                "batched_boundary_repairs": int(
+                    failure_trace.get("local_repair_count") or 0
+                ),
                 "first_validation_error": str(
                     failure_trace.get("first_validation_error") or ""
                 ),
@@ -3104,8 +4094,8 @@ def _analyze_anchored_markdown(
                             [
                                 {
                                     "order": 1 if caption_only else 2,
-                                    "stage": "Flash · 字幕断句（失败）",
-                                    "model": fast_model or reasoning_model,
+                                    "stage": "Pro · 字幕断句（失败）",
+                                    "model": reasoning_model or fast_model,
                                     "thinking": "disabled",
                                     "system_prompt": str(
                                         semantic_prompts.get("markdown_caption")

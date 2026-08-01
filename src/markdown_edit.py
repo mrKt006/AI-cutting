@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import http.client
 import json
+import os
 import re
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -12,9 +14,9 @@ from caption_prompt_policy import CAPTION_DEPENDENCY_PRINCIPLES
 
 
 MARKDOWN_PROTOCOL_VERSION = "anchored-markdown-v2"
-MARKDOWN_SEMANTIC_PROMPT_VERSION = "2026-07-26-anchored-markdown-semantic-v8"
+MARKDOWN_SEMANTIC_PROMPT_VERSION = "2026-07-31-anchored-markdown-semantic-v9"
 MARKDOWN_TOKEN_BINDING_VERSION = "2026-07-24-token-binding-v2"
-MARKDOWN_CAPTION_PROMPT_VERSION = "2026-07-31-caption-boundaries-v2"
+MARKDOWN_CAPTION_PROMPT_VERSION = "2026-08-01-caption-boundaries-v14-verified-choices"
 SEMANTIC_PAUSE_MARKER_MS = 450
 SEMANTIC_LINE_SPLIT_PAUSE_MS = 1000
 SEMANTIC_LINE_CAPACITY_SLACK = 24
@@ -42,7 +44,7 @@ SEMANTIC_MARKDOWN_PROMPT = """你是中文口播视频的语义剪辑导演。�
 4. 相似、相邻或出现相同词本身不是删除证据；必须判断它们是否在重复完成同一个表达任务。前句收尾与后句开头、强调、排比、递进、因果、转折、问答，以及同词承担不同句法角色时必须保留。
 5. 以“删后是否只剩一版完整命题”为最终检验。删后若改变事实、对象、数量、否定、条件、因果或语气，则拒绝删除；删后只是去掉一次失败尝试，则应删除。
 6. “不确定就保留”只适用于确有信息差或语篇作用无法判断的情形，不能用来回避证据充分的口吃、假起始和紧邻重说。
-7. 纠错只修正有充分上下文依据的 ASR 错词；禁止润色、改写事实或补写 ASR 漏词。
+7. 纠错只修正有充分上下文依据的 ASR 错词；禁止润色、改写事实或补写 ASR 漏词。纠错不得添加原文没有的标点；原文没有标点不属于错别字。相邻重复的英文缩写可能分别承担前句宾语和后句主语，例如“告诉AIAI能……”中的两个 AI，不得为了补标点而合并成一个纠错片段。
 8. [0.5s] 是经过降噪的真实停顿证据，不是原文，输出时不得复制。停顿帮助判断重启，但没有停顿也可能重说，有停顿也不必然删除。一个完整词、专名或业务短语内部即使出现停顿，也不能把词的一部分当成失败表达；必须连同左右语法一起理解。
 9. 输出前做两遍检查：第一遍确认所有明显失败版本都已清理；第二遍去掉标记并把纠错取左侧，确认每行与输入原文逐字一致。
 10.两句话，意思一样，但有一句更详细补充了更多别的信息，这需要考虑是否是因为前一句说错了，这是后补的一句更完整的话，如果是则需要删除前一句不完整的话。
@@ -84,30 +86,48 @@ NO_BREAK
 
 # Production caption planning deliberately uses a short contract. The model
 # chooses semantic boundaries; deterministic code only validates the returned
-# IDs, token coverage, character count and measured width.
+# IDs, token coverage and the fixed visible-character limit. Pixel measurement
+# is diagnostic only and never changes or rejects the AI-selected boundaries.
 CAPTION_MARKDOWN_PROMPT = """你是中文口播视频的字幕断句导演。
 
-输入文字已经完成纠错和删词，是不可改写的事实源。文字之间的 <B编号> 是程序提供的合法字幕边界；pause 和 prosody 是真实声音证据。
+输入文字已经完成纠错和删词，是不可改写的事实源。输入先给一份没有边界编号的“连续口播”，供你像观众一样理解整句话；随后给出的“边界定位稿”只用于把断点映射为 B 编号。文字之间的 <B编号> 是程序提供的合法字幕边界；pause 和 prosody 是真实声音证据。
 
-你的任务是为全文选择一份可直接执行的最终边界列表。先满足硬约束，再在合法位置中选择语义最自然的断法。
+你的任务是像人工剪辑师一样，为全文选择一份可直接执行的最终边界列表。边界编号只是可选位置，不是断句建议。
 
-硬约束：
-1. 从全文开头到第一个边界、任意两个相邻边界之间、最后一个边界到全文结尾，都各是一条字幕；每条字幕最多 11 个可见字符，并且不得超过输入给出的真实像素宽度。
-2. 输入会明确给出全文至少需要多少条字幕和多少个边界。你的返回数量不得少于这个下限；像素限制可能要求更多边界。宁可在次优但自然的位置多断一条，也绝不能留下任何超长字幕。
-3. 只能选择输入中真实存在的 B 编号；不得改字、删字、补字、调序或创造编号。
-4. 不要拆开否定结构、动词与必要宾语、修饰语与中心词、连续英文、数字单位或明确业务词。
-
-语义选择：
-5. 每条字幕都要让观众当下自然理解，优先保留完整的表达单位。
-6. 停顿和韵律是重要证据，但不能凌驾于明显的语法和语义关系。
-7. 有明显自然停顿时优先在该处断开；没有明显停顿但即将超过容量时，必须在此前最自然的语义边界断开。
-8. 输出前从全文结尾倒推检查一遍每两个相邻边界的文字长度；发现任意一条超过 11 字，就补充边界后重新检查，直到全文全部合格。
-9. 满足硬约束后，字幕通常保持 6–11 个可见字符。不要连续选择相邻 B 编号制造一两个字的碎字幕；只有该短语本身是自然独立表达，或无法与相邻内容合并时才允许短字幕。
+规则只有这些：
+1. 每条字幕最多 11 个可见字符。只能选择输入中真实存在的 B 编号；不得改字、删字、补字、调序或创造编号。
+2. 先理解整句，再决定边界。每条字幕都应让观众当下知道“正在表达什么”；不要拆开一个完整词、否定结构、修饰关系、动词与必要宾语、连续英文、数字单位或明确业务词。
+3. pause 和 prosody 是声音证据。至少 0.35 秒的自然停顿应优先断开，但前提是停顿两侧都能自然理解；短停顿不能凌驾于语法和语义。
+4. 没有明显自然停顿时，只使用满足 11 字上限所必需的边界。不要因为可选 B 很多就频繁断开。
+5. 一两个字只有在它本身是自然、独立的口播表达，并且声音上确有明显收口时才能单独显示。否则，只要与相邻字幕合并后仍合法，就必须合并。
+6. 相邻重复的同一个词可能分别承担前句宾语和后句主语。此时应在两次出现之间断开，不能把它们粘成一个词，也不能把其中一个孤立显示。
+7. 选择完成后，从头连续朗读一次，再从结尾向前检查一次：删除所有会造成孤字、悬空成分、回读误解或无必要碎片的边界；发现超长字幕则在其内部最自然的位置补充边界。
 
 只返回一个 JSON 对象，不要代码块，不要解释：
 {"caption_ends":["B6","B12","B20"]}
 
 caption_ends 必须严格按时间递增。最后一个 token 不需要边界；全文只需一条字幕时返回空数组。"""
+
+CAPTION_OVERFLOW_BATCH_PROMPT = """你是中文口播视频的字幕局部修复导演。
+
+输入包含若干彼此独立的 repair_tasks。每个任务只是一条超过11个可见字符的字幕；before 和 after 仅用于理解上下文。程序已经为每个任务生成若干完整断法 choices，并逐条验证它们都不超过11字。
+
+规则：
+1. 必须返回输入中的每一个 repair_id，不能遗漏、增加或改名。
+2. 每个 repair_id 只能返回该任务 choices 中真实存在的一个 choice_id；不得返回 B 编号、文字或自创选项。
+3. 比较全部 choices，选择结合 before、after 后语义最自然、最不需要回读的一项。
+4. 不得选择拆词、专名、否定结构、修饰关系、动词与必要宾语、连续英文或数字单位的断法，也不要制造孤字和悬空成分。
+5. 各任务互不影响，只选择任务内部的完整方案，不重写全文。
+
+只返回一个JSON对象，不要代码块，不要解释。例如：
+{"R0001":"P003","R0002":"P001"}"""
+
+
+MAX_CONCURRENT_LLM_REQUESTS = max(
+    1,
+    min(8, int(os.environ.get("AI_CUTTING_MAX_CONCURRENT_LLM_REQUESTS", "3"))),
+)
+_LLM_REQUEST_SLOTS = threading.BoundedSemaphore(MAX_CONCURRENT_LLM_REQUESTS)
 
 _LINE_RE = re.compile(r"^@(M|C)(\d{4})\s+(.*)$")
 _PAUSE_RE = re.compile(r"\[(\d+(?:\.\d+)?)s\]")
@@ -543,6 +563,28 @@ def parse_semantic_markdown(
     corrections = [
         row for index, row in enumerate(corrections) if index not in ignored_corrections
     ]
+    separator_re = re.compile(r"[\s，。！？；：、,.!?;:'\"“”‘’（）()《》【】\[\]—…·]+")
+    filtered_corrections: list[dict[str, Any]] = []
+    for correction in corrections:
+        source_text = str(correction.get("source_text") or "")
+        replacement = str(correction.get("replacement") or "")
+        if (
+            source_text != replacement
+            and separator_re.sub("", source_text)
+            == separator_re.sub("", replacement)
+        ):
+            normalized_operations.append(
+                {
+                    "type": "separator_only_correction_ignored",
+                    "source_text": source_text,
+                    "replacement": replacement,
+                    "reason": "纠错只添加或移动空格、标点，不改变识别文字；已保留原始 token 边界",
+                    "line_ids": [correction["line_id"]],
+                }
+            )
+            continue
+        filtered_corrections.append(correction)
+    corrections = filtered_corrections
     occupied: set[int] = set()
     valid_deletions: list[dict[str, Any]] = []
     valid_corrections: list[dict[str, Any]] = []
@@ -855,10 +897,11 @@ def call_markdown_model(
             },
         )
         try:
-            with urllib.request.urlopen(
-                request, timeout=max(float(timeout), 180.0)
-            ) as response:
-                body = json.loads(response.read().decode("utf-8"))
+            with _LLM_REQUEST_SLOTS:
+                with urllib.request.urlopen(
+                    request, timeout=max(float(timeout), 180.0)
+                ) as response:
+                    body = json.loads(response.read().decode("utf-8"))
         except (
             urllib.error.URLError,
             TimeoutError,

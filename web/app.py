@@ -465,8 +465,8 @@ def api_ai_lab_context(job_id: str, item: str = "001") -> dict[str, Any]:
                 {
                     "order": 2,
                     "key": "caption",
-                    "label": "Flash · 最终字幕断句",
-                    "model": fast_model,
+                    "label": "Pro · 最终字幕断句",
+                    "model": reasoning_model,
                     "thinking": "关闭",
                     "input": "Pro 清理后的完整原文、真实停顿、可选 B 边界编号",
                 },
@@ -476,8 +476,8 @@ def api_ai_lab_context(job_id: str, item: str = "001") -> dict[str, Any]:
             "semantic": semantic_input,
             "caption_capacity": request_input.get("layout") or {},
         },
-        "model": fast_model,
-        "models": {"semantic": reasoning_model, "caption": fast_model},
+        "model": reasoning_model,
+        "models": {"semantic": reasoning_model, "caption": reasoning_model},
         "configured": bool(settings.get("llm_base_url") and settings.get("llm_api_key")),
     }
 
@@ -690,6 +690,12 @@ async def api_ai_lab_run(request: Request) -> dict[str, Any]:
         ),
         "caption_full_retry_count": int(
             validation.get("full_retry_count") or 0
+        ),
+        "caption_local_repair_count": int(
+            validation.get("batched_boundary_repairs") or 0
+        ),
+        "caption_local_repair_windows": int(
+            validation.get("local_boundary_repairs") or 0
         ),
         "caption_plan_cache_hit": bool(
             validation.get("final_plan_cache_hit")
@@ -2010,6 +2016,9 @@ async def api_reflow_subtitles(job_id: str, request: Request, item: str = "001")
             base_url=str(settings.get("llm_base_url") or ""),
             api_key=str(settings.get("llm_api_key") or ""),
             fast_model=str(settings.get("llm_fast_model") or "deepseek-v4-flash"),
+            reasoning_model=str(
+                settings.get("llm_reasoning_model") or "deepseek-v4-pro"
+            ),
             timeout=float(settings.get("llm_timeout") or 120.0),
             cache_dir=LLM_CACHE_DIR,
             layout=capacity,
@@ -2020,7 +2029,7 @@ async def api_reflow_subtitles(job_id: str, request: Request, item: str = "001")
         if caption_plan.get("status") != "ok":
             raise HTTPException(
                 status_code=422,
-                detail=f"Flash 字幕断句失败：{caption_plan.get('reason') or 'unknown'}",
+                detail=f"Pro 字幕断句失败：{caption_plan.get('reason') or 'unknown'}",
             )
         project["analysis"] = _merge_caption_plan(
             project.get("analysis"), caption_plan, prosody
@@ -5359,6 +5368,7 @@ def _runtime_status(settings: dict[str, Any] | None = None) -> dict[str, Any]:
         "ffmpeg_path": ffmpeg_path or "",
         "ffprobe_path": ffprobe_path or "",
         "ffmpeg_version": str(toolchain.get("version") or ""),
+        "ffmpeg_managed": bool(toolchain.get("managed")),
         "ffmpeg_error": ffmpeg_error,
         "ffmpeg_failures": toolchain.get("failures", []),
         "video_encoder": encoder.name if encoder else "",

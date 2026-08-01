@@ -7,9 +7,9 @@ AI-cutting 是本地运行的中文口播视频自动剪辑工具。上传一个
 ```text
 ASR 不可变 token / 时间戳
   → DeepSeek Pro 全文语义编辑（纠错、删除）
-  → DeepSeek Flash 字幕断句
+  → DeepSeek Pro 字幕断句（关闭深度思考）
   → 本地确定性编译
-  → 真实字体宽度验证
+  → 11 字硬上限验证
   → 视频裁切、字幕与封面渲染
 ```
 
@@ -17,7 +17,7 @@ ASR 不可变 token / 时间戳
 
 - Pro 是唯一语义决策者；Flash 不纠错、不删词。
 - AI 只能引用 ASR 已有 token，不能补写漏词、换序或重写事实。
-- 本地程序不修改 AI 的语义决定，只校验 token 身份、覆盖、时间轴、11 字硬上限和真实像素宽度。
+- 本地程序不修改 AI 的语义决定，只校验 token 身份、覆盖、时间轴和 11 字硬上限；真实像素宽度仅用于预览诊断。
 - 删除会映射到音视频，并吸收失败表达两侧附着的停顿。
 - 不确定编辑保留原话；结构非法或质量门失败时不生成可发布成片。
 - “重新断句”只调用 Flash，不改变已验证纠错和删除。
@@ -32,7 +32,7 @@ ASR 不可变 token / 时间戳
 - 平台档与母版档导出，支持字幕、ASR JSON、诊断报告和批量 ZIP。
 - 任务暂停、恢复、取消、归档及服务重启恢复。
 - 精修台支持字幕、片段、标题、封面和时间线调整。
-- AI 实验室只展示生产实际使用的 Pro 语义编辑和 Flash 字幕断句两个阶段。
+- AI 实验室只展示生产实际使用的 Pro 语义编辑和 Pro 字幕断句两个阶段。
 
 ## 环境要求
 
@@ -47,21 +47,20 @@ ASR 不可变 token / 时间戳
 pip install -r requirements.txt
 ```
 
-推荐安装当前版 FFmpeg 后登记到项目。Windows：
+Windows 推荐安装项目验证过的固定版本。它会复制到 Git 忽略的项目私有目录，不修改或卸载系统 FFmpeg：
 
 ```bash
-winget install Gyan.FFmpeg
-python scripts/setup_ffmpeg.py --source-dir "<FFmpeg 的 bin 目录>"
+python scripts/setup_ffmpeg.py --install-compatible
 ```
 
 macOS：
 
 ```bash
 brew install ffmpeg
-python scripts/setup_ffmpeg.py --source-dir "$(brew --prefix ffmpeg)/bin"
+python scripts/setup_ffmpeg.py --source-dir "$(brew --prefix ffmpeg)/bin" --link
 ```
 
-程序按“显式环境变量 → 项目工具目录 → WinGet/Homebrew → 系统 PATH”选择同一目录中的 FFmpeg/FFprobe，不再自动使用旧 Spleeter 工具。运行 `python scripts/diagnose_video_runtime.py` 可查看实际路径、版本、硬件编码自检和 CPU 回退原因。
+程序按“项目固定版 → 显式兼容目录 → WinGet/Homebrew → 系统 PATH”选择同一目录中的 FFmpeg/FFprobe，不再自动使用旧 Spleeter 工具。项目固定版优先，避免包管理器自动升级后与显卡驱动失配。运行 `python scripts/diagnose_video_runtime.py` 可查看实际路径、版本、硬件编码自检和 CPU 回退原因。
 
 ## 启动
 
@@ -72,6 +71,8 @@ python -m uvicorn web.app:app --host 127.0.0.1 --port 8000
 ```
 
 打开 `http://127.0.0.1:8000/`。启动器会复用已运行的服务；8000 被其他程序占用时才选择 8001–8009。
+
+本地单机默认同时处理 1 个视频任务，其他任务排队；DeepSeek 同时在途请求最多 3 个，避免多人同时提交时瞬间打满接口。部署者可用 `AI_CUTTING_MAX_CONCURRENT_JOBS` 和 `AI_CUTTING_MAX_CONCURRENT_LLM_REQUESTS` 调整，均不建议超过机器编码能力和模型账户限额。
 
 ## 首次配置
 

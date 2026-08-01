@@ -129,7 +129,7 @@ def build_layout_capacity(style: dict[str, Any], width: int, height: int) -> dic
         "resolved_font_path": context.font_path,
         "font_fallback": context.font_fallback,
         "font_size": int(context.font_size),
-        "unit_rule": "自动正文字幕最多11个可见字符；同时必须满足当前字体与预设的真实像素安全区",
+        "unit_rule": "自动正文字幕最多11个可见字符；像素宽度仅用于预览诊断，不参与断句验收",
     }
 
 

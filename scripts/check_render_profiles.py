@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import subprocess
 import sys
+import tempfile
 from types import SimpleNamespace
 from pathlib import Path
 from unittest.mock import patch
@@ -40,6 +41,35 @@ def _command_for(profile: str, fps: float) -> list[str]:
 
 
 def main() -> int:
+    with tempfile.TemporaryDirectory(prefix="ai-cutting-runtime-order-", dir=ROOT / "jobs") as tmp:
+        fake_root = Path(tmp)
+        configured = fake_root / "external"
+        with (
+            patch.object(ffmpeg_utils, "ROOT", fake_root),
+            patch.dict("os.environ", {"AI_CUTTING_FFMPEG_DIR": str(configured)}),
+        ):
+            candidates = ffmpeg_utils._candidate_tool_dirs()
+        assert candidates[0] == (
+            fake_root / "tools" / "ffmpeg" / ffmpeg_utils._platform_tool_dir()
+        ).resolve()
+        assert candidates.index(configured.resolve()) > 0
+
+    def fake_encoder_run(command: list[str]) -> SimpleNamespace:
+        Path(command[-1]).write_bytes(b"0" * 1024)
+        return SimpleNamespace(stdout="", stderr="")
+
+    render_video._encoder_probe.cache_clear()
+    with (
+        patch("render_video.available_video_encoders", return_value=frozenset({"h264_nvenc"})),
+        patch("render_video.run", side_effect=fake_encoder_run) as encoder_run,
+    ):
+        passed, _ = render_video._encoder_probe("h264_nvenc")
+    render_video._encoder_probe.cache_clear()
+    assert passed
+    probe_command = encoder_run.call_args.args[0]
+    assert "color=c=black:s=320x180:r=60:d=0.25" in probe_command
+    assert "scale=320:180" in probe_command[probe_command.index("-vf") + 1]
+
     master_60 = _command_for("master", 60.0)
     assert "-fpsmax" not in master_60
     assert "-r" not in master_60

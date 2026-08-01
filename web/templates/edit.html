@@ -122,7 +122,7 @@
           <button class="tool-button" type="button" data-stage-mode="cover">封面</button>
         </div>
         <div class="video-stage">
-          <div class="video-frame" id="video-frame">
+          <div class="video-frame{% if not editor_source_ready %} burned-source-fallback{% endif %}" id="video-frame">
             <video id="edit-video" src="{{ video_url }}" controls preload="metadata"></video>
             <video id="timeline-preview-video" class="timeline-preview-video" preload="auto" playsinline></video>
             <img id="cover-preview-image" class="cover-preview-image" src="data:image/gif;base64,R0lGODlhAQABAAD/ACwAAAAAAQABAAACADs=" alt="封面预览" hidden>

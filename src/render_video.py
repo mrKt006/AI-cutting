@@ -99,16 +99,20 @@ def _encoder_probe(name: str) -> tuple[bool, str]:
                 "-f",
                 "lavfi",
                 "-i",
-                "color=c=black:s=128x72:r=60:d=0.25",
+                # Some NVENC generations reject tiny frames even though the
+                # encoder is otherwise healthy.  Use a small but universally
+                # practical video size so the probe tests our real pipeline
+                # instead of the device's minimum-dimension edge case.
+                "color=c=black:s=320x180:r=60:d=0.25",
                 "-f",
                 "lavfi",
                 "-i",
                 "sine=frequency=440:sample_rate=44100:duration=0.25",
                 "-vf",
-                f"fps=30,scale=128:72:flags=lanczos,format=yuv420p,{subtitle_filter(subtitle)}",
+                f"fps=30,scale=320:180:flags=lanczos,format=yuv420p,{subtitle_filter(subtitle)}",
                 "-c:v",
                 name,
-                *_encoder_args(choice, "platform", 128, 72),
+                *_encoder_args(choice, "platform", 320, 180),
                 "-c:a",
                 "aac",
                 "-b:a",

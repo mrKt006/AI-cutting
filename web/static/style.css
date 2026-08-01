@@ -2646,6 +2646,15 @@ legend {
   display: block;
 }
 
+/* Until the clean editor source is ready, the fallback video is the final
+   deliverable and already contains burned-in text.  Do not draw a second
+   editable text layer over it. */
+.video-frame.burned-source-fallback .edit-subtitle-preview,
+.video-frame.burned-source-fallback .edit-title-preview {
+  display: none;
+  pointer-events: none;
+}
+
 .edit-subtitle-preview {
   position: absolute;
   left: 50%;

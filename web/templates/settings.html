@@ -47,7 +47,7 @@
             <div class="runtime-grid">
               <div class="runtime-item {{ 'ok' if env.ffmpeg_ready else 'warn' }}">
                 <span>FFmpeg / FFprobe</span>
-                <strong>{{ '可用' if env.ffmpeg_ready else '未检测到' }}</strong>
+                <strong>{{ ('项目固定版' if env.ffmpeg_managed else '系统兼容版') if env.ffmpeg_ready else '未检测到' }}</strong>
                 <small>{{ (env.ffmpeg_version ~ ' · ' ~ env.ffmpeg_path) if env.ffmpeg_ready else env.ffmpeg_error }}</small>
               </div>
               <div class="runtime-item {{ 'ok' if env.video_encoder_hardware else 'warn' }}">

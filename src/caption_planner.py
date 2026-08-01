@@ -997,11 +997,38 @@ def detect_caption_sequence_risks(
                 f"真实宽度{measured:.1f}px超过{hard_width_px:.1f}px"
             )
         if not problem_codes:
-            continue
+            collision_boundaries = [
+                token_index
+                for token_index in range(int(indices[0]), int(indices[-1]))
+                if (
+                    (
+                        left_text := str(
+                            tokens[token_index].get("text") or ""
+                        ).strip()
+                    )
+                    and left_text.casefold()
+                    == str(
+                        tokens[token_index + 1].get("text") or ""
+                    ).strip().casefold()
+                    and re.fullmatch(
+                        r"[A-Za-z][A-Za-z0-9._+-]*",
+                        left_text,
+                    )
+                )
+            ]
+            if not collision_boundaries:
+                continue
+            problem_codes.append("ascii_token_collision")
+            problem_parts.append(
+                "两个分别计时的相同英文缩写被粘在同一条字幕"
+            )
+            category = "hard_collision"
+        else:
+            category = "hard_overflow"
         issues.append({
             "repair_id": f"R{caption_number:04d}-split",
             "type": "missing_boundary",
-            "category": "hard_overflow",
+            "category": category,
             "caption_number": caption_number,
             "confidence": 1.0,
             "reason": "；".join(problem_parts),
@@ -1501,7 +1528,10 @@ def _normalize_caption_sequence_batch(
 
 def _is_hard_caption_issue(issue: dict[str, Any]) -> bool:
     """Return whether the issue is objectively invalid, not merely awkward."""
-    if str(issue.get("category") or "") == "hard_overflow":
+    if str(issue.get("category") or "") in {
+        "hard_overflow",
+        "hard_collision",
+    }:
         return True
     if str(issue.get("category") or "") != "lexical_split":
         return False

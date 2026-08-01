@@ -135,6 +135,15 @@ def main() -> int:
         print(f"Edit page {job_id}/{item_id} missing required timeline UI fragment(s): {', '.join(missing)}")
         return 1
 
+    template_text = (ROOT / "web" / "templates" / "edit.html").read_text(encoding="utf-8")
+    style_text = (ROOT / "web" / "static" / "style.css").read_text(encoding="utf-8")
+    if "{% if not editor_source_ready %} burned-source-fallback{% endif %}" not in template_text:
+        print("Edit page does not mark the burned-in fallback source.")
+        return 1
+    if ".video-frame.burned-source-fallback .edit-subtitle-preview" not in style_text:
+        print("Edit page does not hide live subtitle overlays over the burned-in fallback source.")
+        return 1
+
     scripts = [match.group(1) for match in SCRIPT_RE.finditer(html)]
     if not scripts:
         print(f"No inline script found in edit page {job_id}/{item_id}.")

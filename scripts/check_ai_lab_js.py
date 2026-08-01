@@ -37,7 +37,7 @@ def main() -> int:
         'data-prompt="candidate"',
         'data-prompt="caption"',
         "Pro · 语义编辑",
-        "Flash · 最终字幕断句",
+        "Pro · 最终字幕断句",
         "productionPrompts",
         "draftPrompts",
         "renderDecisions",

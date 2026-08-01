@@ -27,7 +27,7 @@
         <div>
           <p class="section-kicker">开发与验收 · {{ prompt_version }}</p>
           <h1>AI 字幕实验室</h1>
-          <p>用真实音视频检查当前生产链路：Pro 清理文案 → 一个 Flash 根据完整口播与停顿生成最终字幕；实验结果不会覆盖原任务。</p>
+          <p>用真实音视频检查当前生产链路：Pro 清理文案 → Pro 根据完整口播与停顿生成最终字幕；实验结果不会覆盖原任务。</p>
         </div>
         <div id="run-state" class="lab-run-state idle" role="status" aria-live="polite">等待运行</div>
       </header>
@@ -57,7 +57,7 @@
           <video id="lab-source-video" class="lab-source-video" controls preload="metadata" playsinline hidden></video>
           <div class="lab-prompt-tabs" role="tablist" aria-label="实际执行阶段提示词">
             <button class="lab-prompt-tab is-active" type="button" role="tab" aria-selected="true" data-prompt="candidate">① Pro · 语义编辑</button>
-            <button class="lab-prompt-tab" type="button" role="tab" aria-selected="false" data-prompt="caption">② Flash · 最终字幕断句</button>
+            <button class="lab-prompt-tab" type="button" role="tab" aria-selected="false" data-prompt="caption">② Pro · 最终字幕断句</button>
           </div>
           <label class="sr-only" for="prompt-editor">当前实际执行阶段的完整系统提示词</label>
           <textarea id="prompt-editor" class="lab-prompt-editor" spellcheck="false"></textarea>
@@ -66,7 +66,7 @@
             <span>Ctrl + Enter 运行</span>
           </div>
           <button id="run-lab" class="primary-button lab-run-button" type="button">运行文案清理 → 最终断句</button>
-          <p class="lab-safety-note">这里展示并提交生产实际使用的两份完整提示词：语义编辑与字幕断句互不混做；最终只由一个 Flash 结合完整原文、真实停顿和 11 字上限选择边界。页面修改只用于本次实验。</p>
+          <p class="lab-safety-note">这里展示并提交生产实际使用的两份完整提示词：语义编辑与字幕断句互不混做；最终只由 Pro 结合完整原文、真实停顿和 11 字上限选择边界。页面修改只用于本次实验。</p>
         </section>
 
         <section class="lab-panel lab-result-panel" aria-labelledby="result-title">
@@ -88,7 +88,7 @@
             <div id="caption-stage" class="lab-caption-stage" aria-label="字幕模拟预览">
               <span>点击运行后查看字幕</span>
             </div>
-            <div id="caption-meta" class="lab-caption-meta">这里显示真实像素宽度，不代表视频已渲染。</div>
+            <div id="caption-meta" class="lab-caption-meta">这里显示宽度估算，仅供预览诊断，不参与字幕断句验收。</div>
           </div>
           <div id="caption-list" class="lab-caption-list">
             <div class="lab-empty"><strong>还没有模拟结果</strong><span>加载样本后修改提示词，再运行一次。</span></div>
@@ -178,7 +178,7 @@
         `<span><strong>${source.token_count}</strong> tokens</span>`,
         `<span><strong>${source.width}×${source.height}</strong> 画面</span>`,
         `<span><strong>${source.preset_name}</strong> 预设</span>`,
-        `<span><strong>${Math.round(source.hard_width_px || 0)}px</strong> 硬宽度</span>`,
+        `<span><strong>${Math.round(source.hard_width_px || 0)}px</strong> 预览参考宽度</span>`,
         ...(stages || []).map((stage) => `<span><strong>${stage.order}. ${escapeHtml(stage.model)}</strong> ${escapeHtml(stage.key === "candidate" ? "语义编辑" : stage.key === "caption" ? "字幕断句" : stage.label)} · 思考${escapeHtml(stage.thinking)}</span>`),
         `<span class="${configured ? "is-ready" : "is-missing"}">${configured ? "两阶段模型均已配置" : "DeepSeek 未配置"}</span>`,
       ].join("");
@@ -351,7 +351,7 @@
           <div><span>纠错</span><strong>${data.corrections.length}</strong></div>
           <div><span>删除</span><strong>${data.deletions.length}</strong></div>
           <div><span>模型调用</span><strong>${data.api_calls || 0} 次</strong></div>
-          <div><span>字幕协议</span><strong>${escapeHtml(data.caption_protocol || "caption-boundaries-v1")}</strong><small>Flash请求 ${Number(data.caption_request_count || 0)} 次 · 完整重试 ${Number(data.caption_full_retry_count || 0)} 次 · ${data.caption_plan_cache_hit ? "命中缓存" : "新规划"}</small></div>
+          <div><span>字幕协议</span><strong>${escapeHtml(data.caption_protocol || "caption-boundaries-v1")}</strong><small>Pro请求 ${Number(data.caption_request_count || 0)} 次 · 11字补断 ${Number(data.caption_overflow_repair_count || 0)} 次 · 完整重试 ${Number(data.caption_full_retry_count || 0)} 次 · ${data.caption_plan_cache_hit ? "命中缓存" : "新规划"}</small></div>
           <div><span>Token</span><strong>${Number(data.usage?.total_tokens || 0).toLocaleString()}</strong></div>
           <div><span>模型 / 耗时</span><strong>${escapeHtml(data.models?.fast || data.model || "暂无")} · ${(Number(data.latency_ms || 0) / 1000).toFixed(1)}s</strong><small>${escapeHtml(data.prompt_version || "")}</small></div>`;
         const errors = data.errors || [];

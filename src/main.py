@@ -1688,9 +1688,9 @@ def _build_automatic_quality_gate(
         reasons.extend(str(item) for item in validation.get("errors", [])[:4])
     layout_capacity = validation.get("layout_capacity") if isinstance(validation.get("layout_capacity"), dict) else {}
     if layout_capacity.get("font_fallback"):
-        reasons.append(
+        warnings.append(
             f"预设字体“{layout_capacity.get('font_family') or '未知字体'}”未安装，"
-            "无法用最终渲染字体验证字幕宽度"
+            "预览使用了替代字体；字幕发布只校验 11 字上限"
         )
     pipeline_version = str(analysis.get("pipeline_version") or "")
     semantic_pipeline = pipeline_version.startswith("semantic-edit-v1")
@@ -1702,8 +1702,6 @@ def _build_automatic_quality_gate(
     ):
         if float(validation.get("caption_coverage", 0)) != 1.0:
             reasons.append("字幕没有完整覆盖全文 token")
-        if int(validation.get("pixel_overflows", 0)):
-            reasons.append(f"存在 {int(validation.get('pixel_overflows', 0))} 条像素超宽字幕")
     layout = analysis.get("layout_decision") or {}
     fallback_chunks = [
         chunk for chunk in layout.get("chunks", [])

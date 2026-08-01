@@ -30,16 +30,16 @@ def _platform_tool_dir() -> str:
 
 
 def _candidate_tool_dirs() -> list[Path]:
-    candidates: list[Path] = []
+    # The project-managed copy must stay ahead of mutable package-manager
+    # shims.  A WinGet/Homebrew upgrade must not silently change the runtime
+    # used by an already validated AI-cutting installation.
+    candidates: list[Path] = [
+        ROOT / "tools" / "ffmpeg" / _platform_tool_dir(),
+        ROOT / "tools" / "ffmpeg",
+    ]
     configured = str(os.environ.get("AI_CUTTING_FFMPEG_DIR") or "").strip()
     if configured:
         candidates.append(Path(configured).expanduser())
-    candidates.extend(
-        [
-            ROOT / "tools" / "ffmpeg" / _platform_tool_dir(),
-            ROOT / "tools" / "ffmpeg",
-        ]
-    )
     if platform.system().casefold() == "windows":
         local_app_data = Path(
             os.environ.get("LOCALAPPDATA")
@@ -127,12 +127,18 @@ def media_toolchain() -> dict[str, Any]:
     for directory in _candidate_tool_dirs():
         ready, version, error = _probe_tool_pair(directory)
         if ready:
+            managed_root = (ROOT / "tools" / "ffmpeg").resolve()
+            try:
+                managed = directory == managed_root or managed_root in directory.parents
+            except OSError:
+                managed = False
             return {
                 "ready": True,
                 "directory": str(directory),
                 "ffmpeg": str(_tool_path(directory, "ffmpeg")),
                 "ffprobe": str(_tool_path(directory, "ffprobe")),
                 "version": version,
+                "managed": managed,
                 "error": "",
                 "failures": failures,
             }
@@ -144,6 +150,7 @@ def media_toolchain() -> dict[str, Any]:
         "ffmpeg": "",
         "ffprobe": "",
         "version": "",
+        "managed": False,
         "error": "未找到可配对且可执行的 FFmpeg / FFprobe",
         "failures": failures,
     }
